@@ -192,6 +192,62 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  test("approval context is extension-computed and flags a spoofed label", async () => {
+    const { page, tabId } = await attachFixture("/spoofed.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const snap = await snapshot(tabId);
+    const spoofRef = refFor(snap, (entry) => entry.label === "Delete account");
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool("click", { reason: "open the details dialog", ref: spoofRef, tab: tabId });
+      const request = await approval;
+      expect(request.context?.origin).toBe(BASE);
+      expect(request.context?.name).toBe("Delete account");
+      expect(request.context?.visibleText).toBe("Cancel");
+      expect(request.context?.nameMismatch).toBe(true);
+      // The agent's reason is carried verbatim and marked untrusted by the UI.
+      expect(request.reason).toBe("open the details dialog");
+
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      await call;
+
+      // The honest button has no mismatch flag.
+      const snap2 = await snapshot(tabId);
+      const honestRef = refFor(snap2, (entry) => entry.label === "Show details");
+      const approval2 = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call2 = bridge.callTool("click", { reason: "show details", ref: honestRef, tab: tabId });
+      const request2 = await approval2;
+      expect(request2.context?.nameMismatch).toBe(false);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request2.id, approved: false },
+      );
+      await call2;
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

@@ -118,6 +118,16 @@ export interface SnapshotNode {
   children?: SnapshotNode[];
 }
 
+export interface ApprovalContext {
+  origin: string;
+  role: string;
+  name: string;
+  visibleText: string;
+  /** True when the accessible name and the visible text disagree, which can hide a spoofed label. */
+  nameMismatch: boolean;
+  formTarget?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   origin: string;
@@ -128,6 +138,7 @@ export interface ApprovalRequest {
   requestedAt: number;
   timeoutMs: number;
   grantMinutes: number;
+  context?: ApprovalContext;
 }
 
 export interface ApprovalResponse {

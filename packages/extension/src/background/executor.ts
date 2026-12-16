@@ -3,10 +3,12 @@ import {
   evaluatePolicy,
   fieldMaskLabel,
   maxRisk,
+  namesMismatch,
   originPolicyFor,
   redactText,
   untrustedBlock,
   formatFindings,
+  type ApprovalContext,
   type ApprovalRequest,
   type MaskingOptions,
   type PolicyConfig,
@@ -66,6 +68,7 @@ async function gate(
   targetLabel: string,
   reason: string,
   navigationTarget?: string,
+  context?: ApprovalContext,
 ): Promise<{ meta: ToolMeta } | { error: { code: string; message: string } }> {
   const policy = await deps.policy();
   const grants = await loadGrants();
@@ -100,6 +103,7 @@ async function gate(
     requestedAt: Date.now(),
     timeoutMs: policy.approvalTimeoutMs,
     grantMinutes: policy.approvalGrantMinutes,
+    context,
   };
   const decision = await requestApproval(request);
   if (!decision.approved) {
@@ -109,6 +113,19 @@ async function gate(
     await addGrant(origin, risk, decision.grantMinutes);
   }
   return { meta: { origin, risk, decision: "ask", approver: "user" } };
+}
+
+function approvalContextFor(origin: string, described: Extract<ContentResponse, { op: "describe" }>): ApprovalContext {
+  const visibleText = described.fingerprint.visibleText.replace(/\s+/g, " ").trim().slice(0, 200);
+  const name = described.entry.name;
+  return {
+    origin,
+    role: described.entry.role,
+    name,
+    visibleText,
+    nameMismatch: namesMismatch(name, visibleText),
+    formTarget: described.fingerprint.formAction || undefined,
+  };
 }
 
 function checkRate(deps: ExecutorDeps, tool: string, policy: PolicyConfig): void {
@@ -280,7 +297,16 @@ async function dispatch(
       const tab = defaultTab(tabs, args.tab as number | undefined);
       const ref = requireString(args, "ref");
       const described = await describeRef(deps, tab.tabId, ref, policy);
-      const gateResult = await gate(deps, tab.origin, described.entry.risk, `click ${ref}`, described.entry.label, reason);
+      const gateResult = await gate(
+        deps,
+        tab.origin,
+        described.entry.risk,
+        `click ${ref}`,
+        described.entry.label,
+        reason,
+        undefined,
+        approvalContextFor(tab.origin, described),
+      );
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
       // The element behind a ref can change while approval is pending; never
       // act on something riskier than what the user approved.
@@ -297,7 +323,16 @@ async function dispatch(
       const submit = args.submit === true;
       const described = await describeRef(deps, tab.tabId, ref, policy);
       const risk: RiskClass = submit ? maxRisk(described.entry.risk, "commit") : described.entry.risk;
-      const gateResult = await gate(deps, tab.origin, risk, `type into ${ref}`, described.entry.label, reason);
+      const gateResult = await gate(
+        deps,
+        tab.origin,
+        risk,
+        `type into ${ref}`,
+        described.entry.label,
+        reason,
+        undefined,
+        approvalContextFor(tab.origin, described),
+      );
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
       await assertRiskUnchanged(deps, tab.tabId, ref, described, policy, risk);
       const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit, expected: described.fingerprint });

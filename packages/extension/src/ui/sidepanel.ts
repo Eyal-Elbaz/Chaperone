@@ -45,11 +45,17 @@ function renderApprovals(): void {
     head.append(action, risk);
 
     const dl = document.createElement("dl");
-    const rows: Array<[string, string]> = [
-      ["Origin", request.origin],
-      ["Target", request.targetLabel],
-      ["Reason", request.reason],
-    ];
+    const rows: Array<[string, string]> = [];
+    if (request.context) {
+      rows.push(["Origin", request.context.origin]);
+      rows.push(["Role", request.context.role]);
+      rows.push(["Name", request.context.name || "(none)"]);
+      rows.push(["Visible text", request.context.visibleText || "(none)"]);
+      if (request.context.formTarget) rows.push(["Form target", request.context.formTarget]);
+    } else {
+      rows.push(["Origin", request.origin]);
+      rows.push(["Target", request.targetLabel]);
+    }
     for (const [label, value] of rows) {
       const dt = document.createElement("dt");
       dt.textContent = label;
@@ -57,6 +63,24 @@ function renderApprovals(): void {
       dd.textContent = value;
       dl.append(dt, dd);
     }
+    if (request.context?.nameMismatch) {
+      const warning = document.createElement("dd");
+      warning.className = "mismatch";
+      warning.textContent =
+        "Warning: the accessible name and the visible text differ. The element may be showing different text than it announces to assistive tools and agents.";
+      dl.append(warning);
+    }
+    const dtReason = document.createElement("dt");
+    dtReason.textContent = "Agent says";
+    const ddReason = document.createElement("dd");
+    ddReason.className = "agent-reason";
+    const reasonLabel = document.createElement("span");
+    reasonLabel.className = "untrusted-tag";
+    reasonLabel.textContent = "untrusted";
+    const reasonText = document.createElement("span");
+    reasonText.textContent = request.reason;
+    ddReason.append(reasonLabel, reasonText);
+    dl.append(dtReason, ddReason);
     const countdown = document.createElement("dd");
     countdown.className = "countdown";
     const deadline = request.requestedAt + request.timeoutMs;
