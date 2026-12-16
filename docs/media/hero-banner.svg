@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" width="1280" height="560">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1017"/>
+      <stop offset="55%" stop-color="#10151c"/>
+      <stop offset="100%" stop-color="#131e2c"/>
+    </linearGradient>
+    <radialGradient id="cyanGlow" cx="24%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#4cc2ff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#4cc2ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="greenGlow" cx="80%" cy="35%" r="40%">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4ade80" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shieldG" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="50%" stop-color="#4cc2ff"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1a2432"/>
+      <stop offset="100%" stop-color="#131b26"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#2b3a4c" fill-opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="560" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="560" rx="20" fill="url(#dots)"/>
+  <rect width="1280" height="560" rx="20" fill="url(#cyanGlow)"/>
+  <rect width="1280" height="560" rx="20" fill="url(#greenGlow)"/>
+  <rect x="1" y="1" width="1278" height="558" rx="19" fill="none" stroke="#253447" stroke-width="2"/>
+
+  <!-- Left: Emblem -->
+  <g transform="translate(88, 130)">
+    <rect x="0" y="0" width="132" height="132" rx="30" fill="#17202b" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2.5"/>
+    <path d="M66 22 L106 37 V68 C106 94 88 111 66 119 C44 111 26 94 26 68 V37 Z" fill="url(#shieldG)"/>
+    <path d="M66 31 L97 43 V67 C97 87 83 101 66 108 C49 101 35 87 35 67 V43 Z" fill="#10151c"/>
+    <rect x="45" y="51" width="42" height="31" rx="5" fill="#17202b" stroke="#4cc2ff" stroke-width="3"/>
+    <path d="M51 69 Q66 59 81 69 Q66 79 51 69 Z" fill="#4cc2ff" fill-opacity="0.25" stroke="#4cc2ff" stroke-width="2.2"/>
+    <circle cx="66" cy="69" r="4" fill="#4cc2ff"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="88" y="328" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="64" font-weight="800" fill="#f0f6fc" letter-spacing="-1.5">Chaperone</text>
+  <text x="90" y="372" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="400" fill="#8fa3b8">Browser-aware safety layer for AI agents in your own browser.</text>
+
+  <!-- Feature pills -->
+  <g transform="translate(88, 412)">
+    <rect x="0" y="0" width="136" height="34" rx="17" fill="#17202b" stroke="#2b3a4c" stroke-width="1.5"/>
+    <circle cx="18" cy="17" r="4.5" fill="#4ade80"/>
+    <text x="32" y="22" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#dce6f1">Local-only</text>
+
+    <rect x="150" y="0" width="184" height="34" rx="17" fill="#17202b" stroke="#2b3a4c" stroke-width="1.5"/>
+    <circle cx="168" cy="17" r="4.5" fill="#4cc2ff"/>
+    <text x="182" y="22" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#dce6f1">Chrome MV3 + MCP</text>
+
+    <rect x="348" y="0" width="186" height="34" rx="17" fill="#17202b" stroke="#2b3a4c" stroke-width="1.5"/>
+    <circle cx="366" cy="17" r="4.5" fill="#ffc857"/>
+    <text x="380" y="22" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#dce6f1">Human-in-the-loop</text>
+  </g>
+
+  <!-- Right: Stylized Extension Approval Card Mockup -->
+  <g transform="translate(720, 92)">
+    <!-- Outer frame -->
+    <rect x="0" y="0" width="472" height="376" rx="16" fill="url(#cardBg)" stroke="#2b3a4c" stroke-width="2"/>
+    <!-- Header bar -->
+    <rect x="0" y="0" width="472" height="52" rx="16" fill="#17202b"/>
+    <rect x="0" y="36" width="472" height="16" fill="#17202b"/>
+    <line x1="0" y1="52" x2="472" y2="52" stroke="#2b3a4c" stroke-width="1.5"/>
+    <circle cx="24" cy="26" r="6" fill="#4cc2ff"/>
+    <text x="40" y="31" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#dce6f1">Chaperone Side Panel</text>
+    <rect x="262" y="15" width="84" height="22" rx="11" fill="#10151c" stroke="#4ade80" stroke-opacity="0.5" stroke-width="1.2"/>
+    <text x="304" y="30" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="600" fill="#4ade80">connected</text>
+    <rect x="358" y="15" width="94" height="22" rx="6" fill="none" stroke="#ff5d6c" stroke-opacity="0.6" stroke-width="1.2"/>
+    <text x="405" y="30" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="600" fill="#ff5d6c">Detach all</text>
+
+    <!-- Approval Card -->
+    <rect x="22" y="74" width="428" height="208" rx="12" fill="#10151c" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
+    <!-- Risk badge -->
+    <rect x="38" y="92" width="72" height="24" rx="6" fill="#ffc857" fill-opacity="0.16" stroke="#ffc857" stroke-opacity="0.6"/>
+    <text x="50" y="108" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#ffc857">COMMIT</text>
+    <text x="122" y="109" font-family="ui-monospace, monospace" font-size="13" fill="#8fa3b8">http://127.0.0.1:4173</text>
+
+    <text x="38" y="142" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700" fill="#f0f6fc">click(ref=e14) · "Pay now"</text>
+    <text x="38" y="168" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8fa3b8">Reason: Submit checkout form for order #402</text>
+
+    <!-- Taint / Origin notice -->
+    <rect x="38" y="184" width="396" height="32" rx="6" fill="#17202b" stroke="#2b3a4c"/>
+    <text x="50" y="204" font-family="ui-monospace, monospace" font-size="12" fill="#7dd3fc">policy: ask  ·  DOM verified outside page</text>
+
+    <!-- Action buttons -->
+    <rect x="38" y="230" width="110" height="34" rx="8" fill="#4cc2ff"/>
+    <text x="93" y="252" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#04202e">Approve</text>
+
+    <rect x="158" y="230" width="144" height="34" rx="8" fill="#1e2a38" stroke="#2b3a4c"/>
+    <text x="230" y="252" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#dce6f1">Allow 10 min</text>
+
+    <rect x="312" y="230" width="122" height="34" rx="8" fill="none" stroke="#ff5d6c" stroke-opacity="0.6"/>
+    <text x="373" y="252" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#ff5d6c">Deny</text>
+
+    <!-- Bottom Audit Strip -->
+    <rect x="22" y="298" width="428" height="56" rx="10" fill="#10151c" stroke="#2b3a4c"/>
+    <circle cx="42" cy="326" r="5" fill="#4ade80"/>
+    <text x="58" y="322" font-family="ui-monospace, monospace" font-size="12" fill="#dce6f1">HMAC-SHA256 loopback · 0600 local token</text>
+    <text x="58" y="340" font-family="ui-monospace, monospace" font-size="11" fill="#8598ad">audit.jsonl · hash-chained · secrets masked</text>
+  </g>
+</svg>

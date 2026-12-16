@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#17202b"/>
+      <stop offset="100%" stop-color="#0d1218"/>
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="50%" stop-color="#4cc2ff"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#1e293b" stop-opacity="0.8"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded app icon base -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="6"/>
+
+  <!-- Subtle inner grid accent -->
+  <circle cx="256" cy="240" r="170" fill="#4cc2ff" fill-opacity="0.06"/>
+
+  <!-- Outer shield -->
+  <path d="M256 96
+           L396 148
+           V254
+           C396 342 332 400 256 428
+           C180 400 116 342 116 254
+           V148
+           Z"
+        fill="url(#shieldGrad)" filter="url(#glow)"/>
+
+  <!-- Inner dark shield cutout -->
+  <path d="M256 128
+           L364 168
+           V252
+           C364 320 314 368 256 392
+           C198 368 148 320 148 252
+           V168
+           Z"
+        fill="#10151c"/>
+
+  <!-- Browser tab bar + guardian eye motif inside shield -->
+  <rect x="184" y="196" width="144" height="106" rx="16" fill="#17202b" stroke="#4cc2ff" stroke-width="10"/>
+  <!-- Top browser dots -->
+  <circle cx="206" cy="216" r="6" fill="#4ade80"/>
+  <circle cx="226" cy="216" r="6" fill="#ffc857"/>
+  <circle cx="246" cy="216" r="6" fill="#4cc2ff"/>
+  <!-- Guardian visor / eye inside browser -->
+  <path d="M206 258 Q256 226 306 258 Q256 290 206 258 Z" fill="#4cc2ff" fill-opacity="0.22" stroke="#4cc2ff" stroke-width="7" stroke-linejoin="round"/>
+  <circle cx="256" cy="258" r="13" fill="#4cc2ff"/>
+  <circle cx="260" cy="254" r="4" fill="#ffffff"/>
+</svg>

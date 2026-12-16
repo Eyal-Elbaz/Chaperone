@@ -31,6 +31,14 @@ import type { ContentRequest, ContentResponse } from "../content/content";
 const SETTINGS_KEY = "chaperone:settings";
 const DEFAULT_SERVER_URL = "ws://127.0.0.1:47100";
 
+// Issued at module evaluation, before any message listener can run: content
+// scripts must never be able to read storage, even in the first moments of a
+// worker's life. Startup awaits this before touching storage.
+const storageReady: Promise<void> = (async () => {
+  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+})();
+
 const limiter = new RateLimiter();
 // Links seen in each tab's last snapshot, so navigate can distinguish a
 // typed URL from one the agent actually saw on the page.
@@ -322,7 +330,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ws = undefined;
           await ensureWs();
         }
-        sendResponse({ ok: true, settings: await loadSettings() });
+        // The token is write-only: the UI sets it but never reads it back.
+        sendResponse({ ok: true, settings: { serverUrl: (await loadSettings()).serverUrl } });
       })();
       return true;
     }
@@ -347,10 +356,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 void (async () => {
-  // By default content scripts can read chrome.storage directly, which would
-  // expose the token, policy and taint. Only trusted extension contexts may.
-  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  await storageReady;
   attachedTabs = await loadAttachedTabs();
   // Taint and grants live in session storage, which a browser restart clears.
   // If the epoch is gone, the safety state attached to these tabs is gone too,

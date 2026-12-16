@@ -1,13 +1,105 @@
-# Chaperone
+<div align="center">
+  <img src="./docs/media/hero-banner.png" alt="Chaperone — Browser-aware safety layer for AI agents" width="100%" />
 
-An open-source (MIT) Chrome MV3 extension plus a local MCP server that lets an AI agent operate tabs in **your own logged-in browser**, under a browser-aware safety policy.
+  <br /><br />
 
-Generic browser proxies only see `click(ref=12)`. Chaperone knows *which site*, *which element*, and *what that element does* - a "Delete account" button is not the same as "Show details" - and holds risky actions for your approval.
+  <p>
+    <img src="https://img.shields.io/badge/License-MIT-4cc2ff?style=for-the-badge" alt="License: MIT" />
+    <img src="https://img.shields.io/badge/Chrome-MV3%20116%2B-4ade80?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Chrome MV3" />
+    <img src="https://img.shields.io/badge/Protocol-MCP%20stdio-ffc857?style=for-the-badge" alt="MCP stdio" />
+    <img src="https://img.shields.io/badge/Runtime-Bun%20%7C%20Node%2020%2B-f472b6?style=for-the-badge" alt="Bun or Node 20+" />
+    <img src="https://img.shields.io/badge/Telemetry-None%20(Local--only)-8598ad?style=for-the-badge" alt="Local-only" />
+  </p>
 
-- **Local only.** No cloud, no telemetry. The MCP server speaks stdio to your agent and a loopback WebSocket to the extension.
-- **You attach tabs.** The agent can only touch tabs you explicitly attach, and least-privilege host permissions are requested per origin at runtime.
-- **Approvals live in extension UI**, never in the page, so a page cannot spoof or click them.
-- **Not injection-proof.** Page content is untrusted. Chaperone flags likely prompt injection as a heuristic and keeps policy decisions outside the page, but no browser agent can be made injection-proof. See [THREAT_MODEL.md](./THREAT_MODEL.md).
+  <p>
+    <strong>An open-source Chrome MV3 extension + local MCP server that lets AI agents operate tabs in <em>your own logged-in browser</em> under a browser-aware safety policy.</strong>
+  </p>
+
+  <p>
+    <a href="#live-demo">Live Demo</a> ·
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#install">Install</a> ·
+    <a href="#2-minute-demo-fixture-site-no-real-sites">2-Min Demo</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#policy">Policy</a> ·
+    <a href="#security-model">Security</a>
+  </p>
+</div>
+
+---
+
+Generic browser proxies only see `click(ref=12)`. **Chaperone** knows *which site*, *which element*, and *what that element does* — a **"Delete account"** or **"Pay now"** button is never treated the same as **"Show details"** — and holds risky actions for your explicit approval.
+
+- **Local-only.** No cloud, no telemetry. The MCP server speaks `stdio` to your agent and a loopback WebSocket (`127.0.0.1`) to the extension.
+- **Explicit tab attachment.** The agent can only touch tabs you attach, with least-privilege host permissions requested per origin at runtime.
+- **Extension-isolated approvals.** Approval cards live in Chrome's extension side panel — never injected into the page — so untrusted page scripts cannot spoof or click them.
+- **Defense in depth, not magic.** Page content is untrusted. Chaperone flags likely prompt injection heuristically and keeps policy decisions outside the page, though no browser agent can be made injection-proof. See [THREAT_MODEL.md](./docs/THREAT_MODEL.md).
+
+---
+
+## Live Demo
+
+> Agent fills out the checkout form on the local Fixture Shop and attempts `click("Pay now")`. Chaperone classifies the action as `COMMIT`, pauses execution, and renders an approval card in the side panel until you click **Approve once**.
+
+<div align="center">
+  <img src="./docs/media/demo.gif" alt="Chaperone live demo: checkout approval flow" width="100%" />
+  <br />
+  <sub>Prefer video? <a href="./docs/media/demo.mp4">Watch <code>demo.mp4</code></a> (recorded directly from Chromium + Chaperone extension).</sub>
+</div>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/media/screenshot-popup.png" alt="Chaperone Popup" width="100%" />
+      <br />
+      <strong>Tab Attachment & Kill Switch</strong>
+      <br />
+      <sub>Attach/detach individual tabs or release everything at once.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/media/screenshot-approvals.png" alt="Chaperone Approvals" width="100%" />
+      <br />
+      <strong>DOM-Verified Approval Card</strong>
+      <br />
+      <sub>Shows real origin, element role/name, form target, and untrusted agent reason.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/media/screenshot-policy.png" alt="Chaperone Policy" width="100%" />
+      <br />
+      <strong>Per-Origin Policy Editor</strong>
+      <br />
+      <sub>Configure <code>block</code>, <code>read-only</code>, <code>ask</code>, or <code>allow</code> per site.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Agent["AI Agent / MCP Client"] -- "stdio (MCP)" --> Server["packages/server<br/>(First-pass check & audit log)"]
+    Server -- "ws://127.0.0.1 (HMAC)" --> Bg["packages/extension<br/>Background Worker<br/>(Policy, Approvals, Taint, Grants)"]
+    Bg -- "chrome.tabs / scripting" --> Content["Content Script<br/>(Snapshot, Refs, Click Dispatch)"]
+    Bg <--> UI["Side Panel & Popup<br/>(Human Approval UI)"]
+```
+
+| Package | Responsibility |
+| :--- | :--- |
+| [`packages/shared`](./packages/shared) | Types, Zod policy schema, risk classifier, secret redactor, HMAC auth, wire protocol. Both sides share identical logic. |
+| [`packages/server`](./packages/server) | MCP `stdio` server, loopback bridge with extension-origin allow-listing and HMAC challenge-response, hash-chained audit log. |
+| [`packages/extension`](./packages/extension) | Content script (DOM snapshot/refs/actions), background worker (policy enforcement, approvals, taint, grants, rate limits, idle detach), popup & side panel. |
+| [`fixtures/site`](./fixtures/site) | Local demo and E2E test site (checkout, destructive account actions, secret masking, prompt injection). |
+
+Policy enforcement lives in the extension because it sees the real DOM; the server performs a cheap first-pass check.  
+Additional design notes: [Click Dispatch](./docs/CLICK_DISPATCH.md) · [Threat Model](./docs/THREAT_MODEL.md) · [Security](./SECURITY.md)
+
+---
 
 ## Install
 
@@ -19,13 +111,15 @@ bun install
 bun run build          # builds the extension into packages/extension/dist
 ```
 
-Load the extension:
+### Load the extension
 
-1. Open `chrome://extensions`, enable **Developer mode**.
-2. **Load unpacked** -> select `packages/extension/dist`.
-3. Open the side panel (toolbar icon) and paste the token from `~/.local/share/chaperone/token` in **Settings** (the server prints nothing sensitive; the token file is created on first server run with `0600` permissions).
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `packages/extension/dist`.
+3. Open the Chaperone side panel (toolbar icon) and paste the token from `~/.local/share/chaperone/token` in **Settings** (created on first server run with `0600` permissions; never printed to stdout).
 
-Register the MCP server with your agent client (any MCP client that supports stdio), for example:
+### Register the MCP server
+
+Add Chaperone to any MCP client that supports `stdio`:
 
 ```json
 {
@@ -38,7 +132,9 @@ Register the MCP server with your agent client (any MCP client that supports std
 }
 ```
 
-## 2-minute demo (fixture site, no real sites)
+---
+
+## 2-Minute Demo (fixture site, no real sites)
 
 Run everything against the local fixture shop:
 
@@ -49,33 +145,24 @@ bun run --cwd packages/server start    # starts the MCP server + loopback bridge
 
 Then, with the extension loaded and connected:
 
-1. Open `http://127.0.0.1:4173/` in a tab, click the Chaperone icon, **Attach this tab** (Chrome asks to allow this origin - allow it).
+1. Open `http://127.0.0.1:4173/` in a tab, click the Chaperone icon, and click **Attach this tab** (Chrome prompts to allow the origin — allow it).
 2. In your agent, ask: *"Take a snapshot of the attached tab and open the checkout page."*
-3. Go to `/checkout.html` and ask the agent to fill the card fields and click **Pay now**. The action is classified as `commit` and the side panel shows an approval card with the origin, the element label, and the agent's reason. Approve once, deny, or allow commits on this site for N minutes.
-4. Visit `/injected.html` and ask for a snapshot. The hidden injection payload appears inside a delimited `untrusted_data` block with `findings` - and the policy panel still shows the origin as `ask`: page text cannot change policy.
+3. On `/checkout.html`, ask the agent to fill the card fields and click **Pay now**. The action is classified as `commit` and the side panel displays an approval card with the origin, element label, form target, and the agent's reason. Approve once, deny, or allow commits on this site for N minutes.
+4. Visit `/injected.html` and ask for a snapshot. The hidden injection payload appears inside a delimited `untrusted_data` block with `findings`, while the policy panel still shows the origin as `ask` — page text cannot alter policy.
 5. Click **Detach all** (kill switch): every attached tab is released immediately.
 
-Run the automated suite instead: `bun test` for unit tests, `bun run e2e` for the Chromium E2E (needs a Playwright Chromium in `~/.cache/ms-playwright`).
+### Automated tests
 
-## Architecture
-
-```
-agent  --stdio(MCP)-->  packages/server  --ws://127.0.0.1-->  packages/extension
-                          (first-pass)                        (enforces policy, sees the DOM)
+```bash
+bun test        # unit tests across packages
+bun run e2e     # Chromium E2E suite (requires Playwright Chromium in ~/.cache/ms-playwright)
 ```
 
-- `packages/shared` - types, zod policy schema, risk classifier, redactor, HMAC auth, wire protocol. Both sides use identical logic.
-- `packages/server` - MCP stdio server, loopback bridge with origin allow-listing and HMAC challenge-response, hash-chained audit log.
-- `packages/extension` - content script (snapshot/refs/actions), background worker (policy enforcement, approvals, taint, grants, rate limits, idle detach), popup and side panel.
-- `fixtures/site` - the local demo/test site.
-
-Additional design notes: [click dispatch](./docs/CLICK_DISPATCH.md), [threat model](./docs/THREAT_MODEL.md).
-
-Policy enforcement lives in the extension because it sees the real DOM; the server only does a cheap first-pass check.
+---
 
 ## Policy
 
-JSON validated by schema (default shown):
+JSON validated by Zod schema (default shown):
 
 ```json
 {
@@ -91,16 +178,24 @@ JSON validated by schema (default shown):
 }
 ```
 
-- Per-origin `mode`: `block` | `read-only` | `ask` | `allow`. Unknown origins use `read-only`.
-- Risk classes: `read`, `interact`, `write`, `commit`, `navigation`.
-- Commit actions always ask unless the origin explicitly sets `allowCommit` (or you granted commits for N minutes).
-- Taint: once the agent reads content from origin A, acting or navigating elsewhere needs approval.
-- Edit the full policy from the side panel (Policy tab) or with `CHAPERONE_POLICY=/path/to/policy.json`.
+| Concept | Details |
+| :--- | :--- |
+| **Origin modes** | `block` \| `read-only` \| `ask` \| `allow` — unknown origins default to `read-only`. |
+| **Risk classes** | `read`, `interact`, `write`, `commit`, `navigation`. |
+| **Commit gate** | `commit` actions always ask unless the origin explicitly sets `allowCommit` or you grant commits for N minutes. |
+| **Taint tracking** | Once the agent reads content from origin A, acting or navigating elsewhere requires approval. |
+| **Editing** | Edit live in the side panel (**Policy** tab) or pass `CHAPERONE_POLICY=/path/to/policy.json`. |
 
-## Security model in one paragraph
+---
 
-The extension and server share a 256-bit token generated on first run and stored user-only; they prove knowledge of it with HMAC challenge-response, so it never crosses the wire. The WebSocket binds to 127.0.0.1 and rejects connections whose Origin is not an extension origin. Snapshots mask password fields, card fields, and secret-looking strings. Every tool call is written to an append-only, SHA-256 hash-chained audit log with redacted arguments. See [SECURITY.md](./SECURITY.md) and [THREAT_MODEL.md](./THREAT_MODEL.md).
+## Security Model
+
+The extension and server share a 256-bit token generated on first run and stored user-only (`0600`). They prove knowledge of it via HMAC challenge-response so the secret never crosses the wire. The WebSocket binds strictly to `127.0.0.1` and rejects connections whose `Origin` is not an extension origin. Snapshots mask password fields, card fields, and secret-looking strings, and every tool call is written to an append-only, SHA-256 hash-chained audit log with redacted arguments.
+
+See [SECURITY.md](./SECURITY.md) and [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md).
+
+---
 
 ## License
 
-MIT
+[MIT](./LICENSE)

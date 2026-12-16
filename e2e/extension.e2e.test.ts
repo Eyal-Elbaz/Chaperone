@@ -516,34 +516,66 @@ describe("extension E2E", () => {
     });
   }
 
-  test("content-script code cannot read storage directly", async () => {
+  test("content-script code sees no storage data, including onChanged events", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     const saved = await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
       serverUrl: "ws://127.0.0.1:47100",
       authToken: "storage-secret-0123456789abcdefghijklmnop",
     });
-    // The write is confirmed before the read, so the test cannot pass on timing.
     expect((saved as { ok: boolean }).ok).toBe(true);
-    expect(JSON.stringify(saved)).toContain("storage-secret");
-    const reply = await worker.evaluate(
+
+    // Listeners are registered before the canaries are written, so onChanged
+    // would fire if content scripts could observe storage.
+    const watcher = worker.evaluate(
       (tab) =>
         chrome.scripting.executeScript({
           target: { tabId: tab },
           func: async () => {
+            const events: string[] = [];
             try {
-              const local = await chrome.storage.local.get(null);
-              const session = await chrome.storage.session.get(null);
-              return JSON.stringify({ local, session });
+              chrome.storage.local.onChanged.addListener((changes) => events.push(`local:${Object.keys(changes).join(",")}`));
+              chrome.storage.session.onChanged.addListener((changes) => events.push(`session:${Object.keys(changes).join(",")}`));
             } catch (error) {
-              return `blocked: ${String(error)}`;
+              events.push(`listener-error:${String(error)}`);
             }
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            let direct: string;
+            try {
+              direct = JSON.stringify({
+                local: await chrome.storage.local.get(null),
+                session: await chrome.storage.session.get(null),
+              });
+            } catch (error) {
+              direct = `blocked: ${String(error)}`;
+            }
+            return JSON.stringify({ events, direct });
           },
         }),
       tabId,
     );
-    const serialized = JSON.stringify(reply);
-    expect(serialized).not.toContain("storage-secret");
-    expect(serialized).not.toContain("chaperone:policy");
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await uiPage.evaluate(async () => {
+      await chrome.storage.local.set({ "canary:local": "CANARY-LOCAL-123" });
+      await chrome.storage.session.set({ "canary:session": "CANARY-SESSION-456" });
+    });
+
+    const serialized = JSON.stringify(await watcher);
+    for (const secret of [
+      "CANARY-LOCAL-123",
+      "CANARY-SESSION-456",
+      "canary:local",
+      "canary:session",
+      "storage-secret",
+      "chaperone:settings",
+      "chaperone:policy",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    await uiPage.evaluate(async () => {
+      await chrome.storage.local.remove("canary:local");
+      await chrome.storage.session.remove("canary:session");
+    });
     await page.close();
   });
 
@@ -588,6 +620,20 @@ describe("extension E2E", () => {
     }
     await page.close();
   }, 20_000);
+
+  test("the auth token is write-only: reading settings never returns it", async () => {
+    const token = "write-only-token-0123456789abcdefghijkl";
+    const saved = await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
+      serverUrl: "ws://127.0.0.1:47100",
+      authToken: token,
+    });
+    const read = await uiPage.evaluate(() => chrome.runtime.sendMessage({ type: "chaperone:settings" }));
+    for (const reply of [saved, read]) {
+      expect(JSON.stringify(reply)).not.toContain(token);
+      // The UI still gets what it needs.
+      expect(JSON.stringify(reply)).toContain("ws://127.0.0.1:47100");
+    }
+  });
 
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
