@@ -30,7 +30,9 @@ const DEFAULT_SERVER_URL = "ws://127.0.0.1:47100";
 
 const limiter = new RateLimiter();
 let attachedTabs: AttachedTab[] = [];
-let lastActivity = Date.now();
+// Starts at zero so a restarted worker re-evaluates idle time from the
+// persisted attachment timestamps instead of resetting the clock to now.
+let lastActivity = 0;
 let ws: WsClient | undefined;
 let connectionStatus: "connected" | "disconnected" | "auth-failed" = "disconnected";
 
@@ -151,7 +153,11 @@ async function detachAll(): Promise<number[]> {
 
 async function idleCheck(): Promise<void> {
   const policy = await loadPolicy();
-  if (policy.idleTimeoutMs > 0 && attachedTabs.length > 0 && Date.now() - lastActivity > policy.idleTimeoutMs) {
+  if (policy.idleTimeoutMs <= 0 || attachedTabs.length === 0) return;
+  // After a worker restart, lastActivity is rebuilt from persisted state so an
+  // idle attachment cannot outlive the timeout just because the worker died.
+  const newest = Math.max(lastActivity, ...attachedTabs.map((tab) => tab.attachedAt));
+  if (Date.now() - newest > policy.idleTimeoutMs) {
     await detachAll();
   }
 }
@@ -204,8 +210,25 @@ chrome.permissions.onRemoved.addListener((removed) => {
   }
 });
 
+// Extension UI pages (popup, side panel) send with an extension URL. Content
+// scripts send with the page's own URL, so this rejects them.
+function isExtensionUi(sender: chrome.runtime.MessageSender): boolean {
+  return typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL(""));
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object" || typeof message.type !== "string") return false;
+  const uiOnly = new Set([
+    "chaperone:attach-active",
+    "chaperone:resolve-approval",
+    "chaperone:settings",
+    "chaperone:set-policy",
+    "chaperone:grant",
+  ]);
+  if (uiOnly.has(message.type as string) && !isExtensionUi(sender)) {
+    sendResponse({ ok: false, error: "this message is only accepted from extension UI" });
+    return false;
+  }
   switch (message.type as string) {
     case "chaperone:attach-active": {
       const tabId = (message.tabId ?? sender.tab?.id) as number | undefined;

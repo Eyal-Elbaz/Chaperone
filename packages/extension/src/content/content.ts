@@ -15,6 +15,7 @@ import {
   clickElement,
   elementSignals,
   findText,
+  fingerprintRef,
   pressKey,
   resolveRef,
   scrollPage,
@@ -28,8 +29,8 @@ export type ContentRequest =
   | { op: "ping" }
   | { op: "snapshot"; masking: MaskingOptions; maxChars: number; patterns: PatternLists }
   | { op: "describe"; ref: string; patterns: PatternLists }
-  | { op: "click"; ref: string }
-  | { op: "type"; ref: string; text: string; submit?: boolean }
+  | { op: "click"; ref: string; expected?: { tag: string; role: string; label: string } }
+  | { op: "type"; ref: string; text: string; submit?: boolean; expected?: { tag: string; role: string; label: string } }
   | { op: "press_key"; key: string }
   | { op: "scroll"; deltaY: number }
   | { op: "wait_for"; ref?: string; text?: string; timeoutMs: number };
@@ -43,7 +44,7 @@ export type ContentResponse =
       findings: string[];
       truncated: boolean;
     }
-  | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry }
+  | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry; fingerprint: { tag: string; role: string; label: string } }
   | { ok: true; op: "action"; detail: string }
   | { ok: true; op: "ping"; href: string }
   | { ok: false; error: string };
@@ -99,6 +100,17 @@ function hiddenTextFindings(patterns: PatternLists): string[] {
   return findings;
 }
 
+function assertExpected(ref: string, expected?: { tag: string; role: string; label: string }): void {
+  if (!expected) return;
+  const current = fingerprintRef(ref);
+  if (!current) throw new Error(`ref ${ref} no longer resolves`);
+  if (current.tag !== expected.tag || current.role !== expected.role || current.label !== expected.label) {
+    throw new Error(
+      `target changed since approval (${expected.tag} "${expected.label}" -> ${current.tag} "${current.label}")`,
+    );
+  }
+}
+
 export function handleRequest(request: ContentRequest): ContentResponse {
   try {
     switch (request.op) {
@@ -130,14 +142,23 @@ export function handleRequest(request: ContentRequest): ContentResponse {
       }
       case "describe": {
         const { entry, signals } = describeRef(request.ref, request.patterns);
-        return { ok: true, op: "describe", signals, entry };
+        const fingerprint = fingerprintRef(request.ref);
+        return {
+          ok: true,
+          op: "describe",
+          signals,
+          entry,
+          fingerprint: { tag: fingerprint?.tag ?? "", role: fingerprint?.role ?? "", label: fingerprint?.label ?? "" },
+        };
       }
       case "click": {
+        assertExpected(request.ref, request.expected);
         const { element } = describeRef(request.ref, DEFAULT_PATTERNS);
         clickElement(element);
         return { ok: true, op: "action", detail: `clicked ${request.ref}` };
       }
       case "type": {
+        assertExpected(request.ref, request.expected);
         const { element } = describeRef(request.ref, DEFAULT_PATTERNS);
         typeInto(element, request.text, request.submit ?? false);
         return { ok: true, op: "action", detail: `typed into ${request.ref}` };
@@ -167,8 +188,7 @@ export async function handleRequestAsync(request: ContentRequest): Promise<Conte
         () => (request.ref ? resolveRef(request.ref) : request.text ? findText(request.text) : undefined),
         request.timeoutMs,
       );
-      const ref = element.getAttribute("data-chaperone-ref");
-      return { ok: true, op: "action", detail: ref ? `element appeared as ${ref}` : "element appeared" };
+      return { ok: true, op: "action", detail: `element <${element.tagName.toLowerCase()}> appeared` };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

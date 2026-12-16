@@ -1,9 +1,12 @@
 import type { ElementSignals, FormSignals, RefTableData, SnapshotNode } from "@chaperone/shared";
 
-const REF_TAG = "data-chaperone-ref";
 const SNAPSHOT_LIMIT = 900;
 
 let refSeq = 0;
+
+// Refs live in this map only. Keeping them out of the page's DOM means a page
+// cannot forge, move or read them, and a new snapshot invalidates old refs.
+const refElements = new Map<string, HTMLElement>();
 
 function buildRef(): string {
   refSeq += 1;
@@ -71,10 +74,13 @@ export function elementSignals(element: Element, accessibleName?: string): Eleme
     signals.autocomplete = element.autocomplete || undefined;
     signals.disabled = element.disabled;
   }
+  if (element instanceof HTMLButtonElement) {
+    signals.inputType = element.type;
+    signals.disabled = element.disabled;
+  }
   if (element instanceof HTMLAnchorElement || element instanceof HTMLAreaElement) {
     signals.href = element.href || undefined;
   }
-  if (element instanceof HTMLButtonElement) signals.disabled = element.disabled;
   signals.isContentEditable = element instanceof HTMLElement && element.isContentEditable;
   const form = formSignals(element);
   if (form) signals.form = form;
@@ -148,8 +154,7 @@ interface SnapshotOptions {
 }
 
 export function buildSnapshot(options: SnapshotOptions): SnapshotOutput {
-  document.querySelectorAll(`[${REF_TAG}]`).forEach((element) => element.removeAttribute(REF_TAG));
-  refSeq = 0;
+  refElements.clear();
   const entries: RefTableData["entries"] = {};
   const lines: string[] = [];
   let count = 0;
@@ -205,7 +210,7 @@ export function buildSnapshot(options: SnapshotOptions): SnapshotOutput {
 
     if (isInteractive && !(element instanceof HTMLInputElement && element.type === "hidden")) {
       const ref = buildRef();
-      element.setAttribute(REF_TAG, ref);
+      refElements.set(ref, element as HTMLElement);
       const label = name || text || role;
       entries[ref] = {
         ref,
@@ -221,6 +226,11 @@ export function buildSnapshot(options: SnapshotOptions): SnapshotOutput {
     const line = `${"  ".repeat(depth)}${parts.join(" ")}`;
     if (line.trim() !== `- ${role}` || depth > 0) lines.push(line);
     count += 1;
+    // Open shadow roots hold real UI; walk them inline so their controls get
+    // refs and policy coverage instead of silently disappearing.
+    if (element.shadowRoot) {
+      for (const child of Array.from(element.shadowRoot.children)) walk(child, depth + 1);
+    }
     for (const child of Array.from(element.children)) walk(child, depth + 1);
   };
 
@@ -237,8 +247,27 @@ export function buildSnapshot(options: SnapshotOptions): SnapshotOutput {
 }
 
 export function resolveRef(ref: string): HTMLElement | undefined {
-  const element = document.querySelector<HTMLElement>(`[${REF_TAG}="${CSS.escape(ref)}"]`);
-  return element ?? undefined;
+  const element = refElements.get(ref);
+  if (element && element.isConnected) return element;
+  return undefined;
+}
+
+export interface RefFingerprint {
+  ref: string;
+  tag: string;
+  role: string;
+  label: string;
+}
+
+export function fingerprintRef(ref: string): RefFingerprint | undefined {
+  const element = resolveRef(ref);
+  if (!element) return undefined;
+  return {
+    ref,
+    tag: element.tagName.toLowerCase(),
+    role: element.getAttribute("role") ?? "",
+    label: (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 120),
+  };
 }
 
 export function scrollIntoViewSafe(element: Element): void {

@@ -129,4 +129,37 @@ describe("Bridge", () => {
     expect(second.bridge.connected).toBe(true);
     second.client.socket.close();
   });
+
+  test("an unauthenticated connection cannot displace an authenticated one", async () => {
+    const { port } = await startBridge();
+    const { client, bridge } = await authenticate(port);
+    expect(bridge.connected).toBe(true);
+    // A local process that claims an extension origin but proves nothing.
+    const attacker = await connect(port, EXTENSION_ORIGIN);
+    await attacker.next(); // challenge
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(bridge.connected).toBe(true);
+    const call = bridge.callTool("list_attached_tabs", { reason: "still works" });
+    const request = await client.next();
+    expect(request.type).toBe("tool-call");
+    client.socket.send(
+      JSON.stringify({
+        type: "tool-result",
+        requestId: request.requestId,
+        ok: true,
+        data: {
+          meta: { origin: "chrome-extension://self", risk: "read", decision: "allow", approver: "policy" },
+          result: [],
+        },
+      }),
+    );
+    expect((await call).ok).toBe(true);
+    attacker.socket.close();
+  });
+
+  test("a non-extension origin is rejected even with the right token", async () => {
+    const { port } = await startBridge();
+    const client = await connect(port, "https://evil.test");
+    expect(await client.closed).toBe(4403);
+  });
 });

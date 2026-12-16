@@ -158,6 +158,25 @@ describe("extension E2E", () => {
       expect(request.risk).toBe("commit");
       expect(request.targetLabel.toLowerCase()).toContain("delete account");
       expect(request.reason).toBe("click delete account");
+
+      // Content-script code (page-side, attacker-influenced) must not be able
+      // to approve its own pending request.
+      const selfApproved = await worker.evaluate(
+        async ([id, tab]) => {
+          return chrome.scripting.executeScript({
+            target: { tabId: tab as number },
+            func: (requestId: string) =>
+              chrome.runtime
+                .sendMessage({ type: "chaperone:resolve-approval", response: { id: requestId, approved: true } })
+                .then((reply) => JSON.stringify(reply))
+                .catch((error) => `error: ${String(error)}`),
+            args: [id as string],
+          });
+        },
+        [request.id, tabId] as const,
+      );
+      expect(JSON.stringify(selfApproved)).not.toContain('"ok":true');
+
       // Approvals can only come from extension UI, never from the agent side.
       await uiPage.evaluate(
         (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
@@ -172,6 +191,28 @@ describe("extension E2E", () => {
     }
     await page.close();
   }, 20_000);
+
+  test("content-script code cannot read the auth token", async () => {
+    const { page, tabId } = await attachFixture("/index.html");
+    await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
+      serverUrl: "ws://127.0.0.1:47100",
+      authToken: "super-secret-token-value-0123456789abcdefghij",
+    });
+    const reply = await worker.evaluate(
+      (tab) =>
+        chrome.scripting.executeScript({
+          target: { tabId: tab },
+          func: () =>
+            chrome.runtime
+              .sendMessage({ type: "chaperone:settings" })
+              .then((value) => JSON.stringify(value))
+              .catch((error) => `error: ${String(error)}`),
+        }),
+      tabId,
+    );
+    expect(JSON.stringify(reply)).not.toContain("super-secret-token-value");
+    await page.close();
+  });
 
   test("kill switch detaches every tab", async () => {
     await attachFixture("/index.html");

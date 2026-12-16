@@ -88,8 +88,14 @@ function isToggleField(signals: ElementSignals): boolean {
 
 function isSubmitControl(signals: ElementSignals): boolean {
   const tag = signals.tagName.toLowerCase();
-  if (tag === "input" && SUBMIT_TYPES.has((signals.inputType ?? "").toLowerCase())) return true;
-  if (tag === "button") return true;
+  if (tag === "input") return SUBMIT_TYPES.has((signals.inputType ?? "").toLowerCase());
+  if (tag === "button") {
+    const type = (signals.inputType ?? "").toLowerCase();
+    if (type === "button" || type === "reset") return false;
+    // Buttons default to type="submit" inside a form; without a form context
+    // an unspecified type is treated as a plain button.
+    return type === "submit" || (type === "" && signals.form !== undefined);
+  }
   return false;
 }
 
@@ -118,20 +124,20 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
 
   const hrefOrigin = signals.href ? crossOriginHref(signals.href, currentOrigin) : undefined;
 
-  if (isSubmitControl(signals) && signals.form) {
+  if (isSubmitControl(signals)) {
     if (commitPattern) {
       reasons.push("submit control with a commit-like label");
       return { risk: "commit", reasons };
     }
-    if (signals.form.hasSensitiveInputs) {
+    if (signals.form?.hasSensitiveInputs) {
       reasons.push("submit control inside a form with sensitive inputs");
       return { risk: "commit", reasons };
     }
-    if (signals.form.isSearch) {
+    if (signals.form?.isSearch) {
       reasons.push("submit control inside a search form");
       return { risk: "write", reasons };
     }
-    reasons.push("submit control inside a form");
+    reasons.push(signals.form ? "submit control inside a form" : "submit control without a detected form");
     return { risk: "commit", reasons };
   }
 
@@ -144,12 +150,11 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
     return { risk: "navigation", reasons };
   }
 
-  if (isSubmitControl(signals)) {
-    reasons.push("button control outside a form");
-    return { risk: "interact", reasons };
-  }
-
   if (isToggleField(signals)) {
+    if (signals.form?.hasSensitiveInputs) {
+      reasons.push("toggle inside a form with sensitive inputs");
+      return { risk: "commit", reasons };
+    }
     reasons.push("toggle control");
     return { risk: "interact", reasons };
   }

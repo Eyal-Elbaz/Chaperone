@@ -136,16 +136,26 @@ async function assertRiskUnchanged(
   deps: ExecutorDeps,
   tabId: number,
   ref: string,
-  approvedRisk: RiskClass,
+  approved: Extract<ContentResponse, { op: "describe" }>,
   policy: PolicyConfig,
+  approvedRisk: RiskClass = approved.entry.risk,
 ): Promise<void> {
   const current = await describeRef(deps, tabId, ref, policy);
-  const currentRisk = maxRisk(current.entry.risk, "read");
   const order: RiskClass[] = ["read", "interact", "write", "navigation", "commit"];
-  if (order.indexOf(currentRisk) > order.indexOf(approvedRisk)) {
+  if (order.indexOf(current.entry.risk) > order.indexOf(approvedRisk)) {
     throw new ToolCallError(
       "target-changed",
-      `The element behind ${ref} changed from ${approvedRisk} to ${currentRisk} while approval was pending; take a fresh snapshot and retry.`,
+      `The element behind ${ref} changed from ${approvedRisk} to ${current.entry.risk} while approval was pending; take a fresh snapshot and retry.`,
+    );
+  }
+  // Same risk is not enough: the page could have swapped in a different
+  // element of the same class. Compare what the element actually is.
+  const before = approved.fingerprint;
+  const after = current.fingerprint;
+  if (before.tag !== after.tag || before.role !== after.role || before.label !== after.label) {
+    throw new ToolCallError(
+      "target-changed",
+      `The element behind ${ref} was swapped while approval was pending (${before.tag} "${before.label}" -> ${after.tag} "${after.label}"); take a fresh snapshot and retry.`,
     );
   }
 }
@@ -269,8 +279,8 @@ async function dispatch(
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
       // The element behind a ref can change while approval is pending; never
       // act on something riskier than what the user approved.
-      await assertRiskUnchanged(deps, tab.tabId, ref, described.entry.risk, policy);
-      const response = await deps.sendToTab(tab.tabId, { op: "click", ref });
+      await assertRiskUnchanged(deps, tab.tabId, ref, described, policy);
+      const response = await deps.sendToTab(tab.tabId, { op: "click", ref, expected: described.fingerprint });
       if (!response.ok) throw new ToolCallError("click-failed", response.error);
       return { meta: gateResult.meta, result: { clicked: ref, label: described.entry.label } };
     }
@@ -284,17 +294,23 @@ async function dispatch(
       const risk: RiskClass = submit ? maxRisk(described.entry.risk, "commit") : described.entry.risk;
       const gateResult = await gate(deps, tab.origin, risk, `type into ${ref}`, described.entry.label, reason);
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
-      await assertRiskUnchanged(deps, tab.tabId, ref, risk, policy);
-      const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit });
+      await assertRiskUnchanged(deps, tab.tabId, ref, described, policy, risk);
+      const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit, expected: described.fingerprint });
       if (!response.ok) throw new ToolCallError("type-failed", response.error);
       const mask = fieldMaskLabel({
         inputType: described.signals.inputType,
         autocomplete: described.signals.autocomplete,
         name: described.entry.name,
+        id: described.entry.label,
       });
+      const redacted = redactText(text, masking);
+      // Never echo typed text when it may be a credential, even if the field
+      // itself is not identifiable: masked fields, secret-looking values, and
+      // sensitive-sounding field labels all suppress the echo.
+      const looksSensitive = redacted !== text || /(pass|secret|token|key|card|cvv|cvc|ssn|pin|iban)/i.test(described.entry.label);
       return {
         meta: gateResult.meta,
-        result: { typed: mask ? `[masked:${mask}]` : redactText(text, masking), ref, label: described.entry.label },
+        result: { typed: mask ? `[masked:${mask}]` : looksSensitive ? "[masked:possible-secret]" : redacted, ref, label: described.entry.label },
       };
     }
     case "press_key": {

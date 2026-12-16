@@ -61,8 +61,8 @@ export function defaultOriginCheck(origin: string | undefined): boolean {
 
 export class Bridge extends EventEmitter {
   private wss?: WebSocketServer;
+  // Set only once a connection has proven knowledge of the token.
   private socket?: WebSocket;
-  private authed = false;
   private pending = new Map<string, PendingCall>();
   private tabs: AttachedTabInfo[] = [];
   private readonly requestTimeoutMs: number;
@@ -81,7 +81,7 @@ export class Bridge extends EventEmitter {
   }
 
   get connected(): boolean {
-    return this.authed;
+    return this.socket !== undefined;
   }
 
   get attachedTabs(): AttachedTabInfo[] {
@@ -108,7 +108,6 @@ export class Bridge extends EventEmitter {
     }
     this.socket?.close(1001, "server shutdown");
     this.socket = undefined;
-    this.authed = false;
     await new Promise<void>((resolve) => {
       if (!this.wss) return resolve();
       this.wss.close(() => resolve());
@@ -117,7 +116,7 @@ export class Bridge extends EventEmitter {
   }
 
   async callTool(tool: string, args: Record<string, unknown>): Promise<ToolCallOutcome> {
-    if (!this.socket || !this.authed) {
+    if (!this.socket) {
       throw new BridgeError("extension-not-connected", "The Chaperone extension is not connected.");
     }
     const requestId = randomUUID();
@@ -137,14 +136,7 @@ export class Bridge extends EventEmitter {
       socket.close(CLOSE_BAD_ORIGIN, "origin not allowed");
       return;
     }
-    if (this.socket) {
-      this.logger("replacing existing extension connection");
-      this.socket.close(CLOSE_REPLACED, "replaced by a new connection");
-      this.failAllPending("extension-replaced", "A new extension connection replaced the old one.");
-    }
-    this.socket = socket;
-    this.authed = false;
-    const authState = { challengeId: randomUUID(), challenge: randomUUID() + randomUUID(), helloSeen: false };
+    const authState = { challengeId: randomUUID(), challenge: randomUUID() + randomUUID(), helloSeen: false, authed: false };
 
     socket.on("message", (raw) => {
       void this.handleMessage(socket, raw.toString(), authState);
@@ -152,7 +144,6 @@ export class Bridge extends EventEmitter {
     socket.on("close", () => {
       if (this.socket === socket) {
         this.socket = undefined;
-        this.authed = false;
         this.tabs = [];
         this.failAllPending("extension-disconnected", "The extension disconnected.");
         this.emit("tabs", this.tabs);
@@ -166,7 +157,7 @@ export class Bridge extends EventEmitter {
   private async handleMessage(
     socket: WebSocket,
     raw: string,
-    state: { challengeId: string; challenge: string; helloSeen: boolean },
+    state: { challengeId: string; challenge: string; helloSeen: boolean; authed: boolean },
   ): Promise<void> {
     let message: ClientToServerMessage;
     try {
@@ -176,7 +167,7 @@ export class Bridge extends EventEmitter {
       return;
     }
 
-    if (!this.authed) {
+    if (!state.authed) {
       if (message.type === "hello") {
         if (message.protocol !== PROTOCOL_VERSION) {
           socket.close(CLOSE_PROTOCOL, "protocol version mismatch");
@@ -197,7 +188,16 @@ export class Bridge extends EventEmitter {
           socket.close(CLOSE_AUTH_FAILED, "auth failed");
           return;
         }
-        this.authed = true;
+        // Only an authenticated connection may displace the current one, so
+        // an unauthenticated local process cannot kick the real extension.
+        const previous = this.socket;
+        if (previous && previous !== socket) {
+          this.logger("replacing existing extension connection");
+          previous.close(CLOSE_REPLACED, "replaced by a new connection");
+          this.failAllPending("extension-replaced", "A new extension connection replaced the old one.");
+        }
+        this.socket = socket;
+        state.authed = true;
         socket.send(JSON.stringify({ type: "auth-ok", sessionId: randomUUID() }));
         this.emit("connected");
         return;

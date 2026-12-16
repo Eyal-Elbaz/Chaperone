@@ -53,13 +53,14 @@ describe("buildSnapshot", () => {
     for (const ref of refs) expect(resolveRef(ref)).toBeDefined();
   });
 
-  test("refs reset on each snapshot", () => {
+  test("refs are never recycled across snapshots", () => {
     document.body.innerHTML = `<button>One</button>`;
     const first = buildSnapshot(options());
     document.body.innerHTML = `<button>Two</button>`;
     const second = buildSnapshot(options());
-    expect(Object.keys(first.refTable.entries)).toEqual(["e1"]);
-    expect(Object.keys(second.refTable.entries)).toEqual(["e1"]);
+    const firstRef = Object.keys(first.refTable.entries)[0]!;
+    const secondRef = Object.keys(second.refTable.entries)[0]!;
+    expect(secondRef).not.toBe(firstRef);
   });
 
   test("password values are masked even without a maskField callback", () => {
