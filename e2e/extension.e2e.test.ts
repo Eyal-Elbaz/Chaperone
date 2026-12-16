@@ -292,6 +292,19 @@ describe("extension E2E", () => {
     await page.close();
   }, 30_000);
 
+  test("cross-origin iframe content never reaches the snapshot", async () => {
+    const { page, tabId } = await attachFixture("/framed.html");
+    const snap = await snapshot(tabId);
+    expect(snap.ok).toBe(true);
+    // The top frame's own button is present...
+    expect(Object.values(snap.entries ?? {}).some((entry) => entry.label === "Top-frame button")).toBe(true);
+    // ...but nothing from the cross-origin frame is.
+    expect(Object.values(snap.entries ?? {}).some((entry) => entry.label.toLowerCase().includes("delete account"))).toBe(false);
+    expect(snap.text ?? "").not.toContain("Danger zone");
+    expect(snap.text ?? "").not.toContain("Account settings");
+    await page.close();
+  });
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

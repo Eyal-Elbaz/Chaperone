@@ -221,7 +221,11 @@ export async function handleRequestAsync(request: ContentRequest): Promise<Conte
 export function installContentListener(): void {
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== "object" || !("op" in message)) return false;
-    void handleRequestAsync(message as ContentRequest).then(sendResponse);
+    void handleRequestAsync(message as ContentRequest).then((response) => {
+      // The frame's own origin travels with every reply so the background can
+      // verify it matches the attached tab's top URL instead of trusting it.
+      sendResponse({ ...response, frameOrigin: location.origin });
+    });
     return true;
   });
 }

@@ -23,6 +23,7 @@ import {
   type AttachedTab,
 } from "./tabs";
 import { WsClient, type ExtensionSettings } from "./ws-client";
+import { verifyFrameOrigin } from "./frame-origin";
 import type { ContentRequest, ContentResponse } from "../content/content";
 
 const SETTINGS_KEY = "chaperone:settings";
@@ -104,13 +105,17 @@ async function handleToolCall(requestId: string, tool: string, args: Record<stri
 async function sendToTab(tabId: number, request: ContentRequest): Promise<ContentResponse> {
   const tab = attachedTabs.find((entry) => entry.tabId === tabId);
   if (!tab) throw new Error(`tab ${tabId} is not attached`);
+  let response: (ContentResponse & { frameOrigin?: string }) | undefined;
   try {
-    return (await chrome.tabs.sendMessage(tabId, request)) as ContentResponse;
+    response = (await chrome.tabs.sendMessage(tabId, request, { frameId: 0 })) as ContentResponse & { frameOrigin?: string };
   } catch {
     // The content script may be missing after a reload; inject once and retry.
     await injectContent(tabId);
-    return (await chrome.tabs.sendMessage(tabId, request)) as ContentResponse;
+    response = (await chrome.tabs.sendMessage(tabId, request, { frameId: 0 })) as ContentResponse & { frameOrigin?: string };
   }
+  // The origin comes from the frame that answered, never from the tab's URL.
+  verifyFrameOrigin(response.frameOrigin, tab.origin);
+  return response;
 }
 
 async function attachTab(tabId: number): Promise<AttachedTab | undefined> {
@@ -131,7 +136,7 @@ async function attachTab(tabId: number): Promise<AttachedTab | undefined> {
 
 async function injectContent(tabId: number): Promise<void> {
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["content.js"] });
   } catch {
     // Already injected, or a restricted page; sendToTab surfaces real errors.
   }

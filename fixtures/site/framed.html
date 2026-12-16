@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Framed - Chaperone Fixture Shop</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header><nav aria-label="Main"><a href="/">Home</a></nav><h1>Framed content</h1></header>
+    <main>
+      <p>The iframe below is served from a different origin (localhost vs 127.0.0.1).</p>
+      <button id="top-button" type="button">Top-frame button</button>
+      <iframe
+        id="cross"
+        title="cross-origin frame"
+        src="http://localhost:4173/account.html"
+        width="600"
+        height="300"
+      ></iframe>
+    </main>
+  </body>
+</html>
