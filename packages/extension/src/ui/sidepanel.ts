@@ -1,5 +1,6 @@
 import {
   parsePolicy,
+  sanitizeUntrusted,
   type ApprovalRequest,
   type AttachedTabInfo,
   type PolicyConfig,
@@ -38,7 +39,7 @@ function renderApprovals(): void {
     const head = document.createElement("div");
     head.className = "head";
     const action = document.createElement("strong");
-    action.textContent = request.action;
+    action.textContent = sanitizeUntrusted(request.action);
     const risk = document.createElement("span");
     risk.className = `risk risk-${request.risk}`;
     risk.textContent = request.risk;
@@ -60,7 +61,8 @@ function renderApprovals(): void {
       const dt = document.createElement("dt");
       dt.textContent = label;
       const dd = document.createElement("dd");
-      dd.textContent = value;
+      // Everything except the origin comes from the page or the agent.
+      dd.textContent = label === "Origin" ? value : sanitizeUntrusted(value);
       dl.append(dt, dd);
     }
     if (request.context?.nameMismatch) {
@@ -78,7 +80,7 @@ function renderApprovals(): void {
     reasonLabel.className = "untrusted-tag";
     reasonLabel.textContent = "untrusted";
     const reasonText = document.createElement("span");
-    reasonText.textContent = request.reason;
+    reasonText.textContent = sanitizeUntrusted(request.reason);
     ddReason.append(reasonLabel, reasonText);
     dl.append(dtReason, ddReason);
     const countdown = document.createElement("dd");

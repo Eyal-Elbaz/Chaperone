@@ -8,3 +8,4 @@ export * from "./policy";
 export * from "./rate-limit";
 export * from "./auth";
 export * from "./approval-context";
+export * from "./untrusted-text";

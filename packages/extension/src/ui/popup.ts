@@ -1,4 +1,4 @@
-import type { AttachedTabInfo } from "@chaperone/shared";
+import { sanitizeUntrusted, type AttachedTabInfo } from "@chaperone/shared";
 
 interface StateResponse {
   ok: boolean;
@@ -25,7 +25,7 @@ function renderTabs(tabs: AttachedTabInfo[]): void {
     meta.className = "meta";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = tab.title;
+    title.textContent = sanitizeUntrusted(tab.title);
     const origin = document.createElement("div");
     origin.className = "origin small";
     origin.textContent = tab.origin;

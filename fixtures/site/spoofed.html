@@ -15,6 +15,10 @@
       </section>
       <p>And this one is honest:</p>
       <button id="honest" type="button">Show details</button>
+      <p>This one hides a bidi override in its label:</p>
+      <section aria-label="Bidi zone">
+        <button id="bidi" type="button" aria-label="Cancel&#x202E;tnuocca eteled">Cancel</button>
+      </section>
     </main>
     <script>
       document.getElementById("spoof").addEventListener("click", () => {
@@ -22,6 +26,9 @@
       });
       document.getElementById("honest").addEventListener("click", () => {
         document.getElementById("spoof-status").textContent = "Details shown (fixture).";
+      });
+      document.getElementById("bidi").addEventListener("click", () => {
+        document.getElementById("spoof-status").textContent = "Bidi button clicked (fixture).";
       });
     </script>
   </body>

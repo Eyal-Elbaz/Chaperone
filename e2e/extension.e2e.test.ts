@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Page, Worker } from "playwright-core";
-import { DEFAULT_PATTERNS, randomNonce, type ApprovalRequest } from "../packages/shared/src";
+import { DEFAULT_PATTERNS, randomNonce, sanitizeUntrusted, type ApprovalRequest } from "../packages/shared/src";
 import { Bridge } from "../packages/server/src/bridge";
 import { extensionPage, launchExtension, openFixture, type Launched } from "./harness";
 
@@ -242,6 +242,23 @@ describe("extension E2E", () => {
         { id: request2.id, approved: false },
       );
       await call2;
+
+      // A label carrying a bidi override is preserved in the request but
+      // rendered inert by the UI sanitizer.
+      const snap3 = await snapshot(tabId);
+      const bidiEntry = Object.values(snap3.entries ?? {}).find((entry) => entry.name.includes("\u202E"));
+      expect(bidiEntry).toBeDefined();
+      const approval3 = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call3 = bridge.callTool("click", { reason: "cancel", ref: bidiEntry!.ref, tab: tabId });
+      const request3 = await approval3;
+      expect(request3.context?.name).toContain("\u202E");
+      expect(sanitizeUntrusted(request3.context!.name)).not.toContain("\u202E");
+      expect(sanitizeUntrusted(request3.context!.name)).toContain("tnuocca eteled");
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request3.id, approved: false },
+      );
+      await call3;
     } finally {
       await bridge.stop();
     }
