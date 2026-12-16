@@ -19,6 +19,7 @@ import {
 } from "@chaperone/shared";
 import type { ContentRequest, ContentResponse } from "../content/content";
 import { requestApproval } from "./approvals";
+import { approvedFingerprint, clearApproved, recordApproved, stripAgentFingerprint } from "./approved-targets";
 import { addGrant, addTaint, loadGrants, loadTaint } from "./policy-state";
 import type { AttachedTab } from "./tabs";
 
@@ -194,7 +195,9 @@ export async function executeTool(
   args: Record<string, unknown>,
 ): Promise<ExecutorOutcome> {
   try {
-    const result = await dispatch(deps, tool, args);
+    // Fingerprint-shaped fields from the agent are dropped: only the
+    // background's own record of what the user approved may drive an action.
+    const result = await dispatch(deps, tool, stripAgentFingerprint(args));
     return { ok: true, data: result };
   } catch (error) {
     if (error instanceof ToolCallError) {
@@ -321,10 +324,13 @@ async function dispatch(
         approvalContextFor(tab.origin, described),
       );
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
-      // The element behind a ref can change while approval is pending; never
-      // act on something riskier than what the user approved.
+      // The approved fingerprint is recorded here, by the background, and the
+      // action is verified against that record inside the acting call.
+      recordApproved(tab.tabId, ref, described.fingerprint);
+      const approved = approvedFingerprint(tab.tabId, ref)!;
       await assertRiskUnchanged(deps, tab.tabId, ref, described, policy);
-      const response = await deps.sendToTab(tab.tabId, { op: "click", ref, expected: described.fingerprint });
+      const response = await deps.sendToTab(tab.tabId, { op: "click", ref, expected: approved });
+      clearApproved(tab.tabId, ref);
       if (!response.ok) throw new ToolCallError("click-failed", response.error);
       return { meta: gateResult.meta, result: { clicked: ref, label: described.entry.label } };
     }
@@ -347,8 +353,11 @@ async function dispatch(
         approvalContextFor(tab.origin, described),
       );
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      recordApproved(tab.tabId, ref, described.fingerprint);
+      const approved = approvedFingerprint(tab.tabId, ref)!;
       await assertRiskUnchanged(deps, tab.tabId, ref, described, policy, risk);
-      const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit, expected: described.fingerprint });
+      const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit, expected: approved });
+      clearApproved(tab.tabId, ref);
       if (!response.ok) throw new ToolCallError("type-failed", response.error);
       const mask = fieldMaskLabel({
         inputType: described.signals.inputType,

@@ -437,6 +437,67 @@ describe("extension E2E", () => {
     await page.close();
   }, 30_000);
 
+  test("an agent-supplied fingerprint in the request is ignored", async () => {
+    const { page, tabId } = await attachFixture("/account.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const snap = await snapshot(tabId);
+    const deleteRef = refFor(snap, (entry) => entry.label.toLowerCase().includes("delete account"));
+    const honestRef = refFor(snap, (entry) => entry.label.toLowerCase().includes("save changes"));
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      // The agent claims the delete button is actually the harmless one.
+      const forged = {
+        ref: deleteRef,
+        nodeId: 0,
+        tag: "button",
+        role: "button",
+        name: "Save changes",
+        visibleText: "Save changes",
+        formAction: "",
+      };
+      const call = bridge.callTool("click", {
+        reason: "save changes",
+        ref: deleteRef,
+        expected: forged,
+        tab: tabId,
+      });
+      const request = await approval;
+      // The approval is for the real element, not the claimed one.
+      expect(request.targetLabel.toLowerCase()).toContain("delete");
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: true },
+      );
+      const outcome = await call;
+      // Approval was for the delete button; the forged fingerprint did not
+      // redirect the click to the save button.
+      if (outcome.ok) {
+        expect(JSON.stringify(outcome.data.result)).toContain(deleteRef);
+      }
+      expect(await page.locator("#save-status").textContent()).toBe("");
+      void honestRef;
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
