@@ -37,7 +37,7 @@ Chaperone sits between an AI agent and the user's real, logged-in browser. That 
 - **Browser or extension compromise.** If Chrome or the extension itself is compromised, nothing here helps.
 - **Sites without granted host permissions.** The extension cannot act there at all (that is the least-privilege design), so the agent receives an error rather than silent access.
 - **File uploads via `type` on file inputs.** File inputs are classified as `write` and masked, but choosing a file through a click could open a native dialog the agent should not drive. Treat `file` inputs as out of scope for the MVP.
-- **Shadow DOM and cross-origin iframes.** The snapshot walks the light DOM only; content in shadow roots or child frames is invisible to it (and therefore also cannot be operated on).
+- **Closed shadow roots and child frames.** The snapshot walks the light DOM and open shadow roots; content in closed shadow roots or iframes is invisible to it (and therefore also cannot be operated on).
 
 ## Residual risks
 
@@ -45,4 +45,10 @@ Chaperone sits between an AI agent and the user's real, logged-in browser. That 
 2. **Classifier false negatives.** A commit control with an unusual label (or a language not in the pattern lists) may classify as `interact`. Form-context and sensitive-input heuristics reduce but do not eliminate this. Misclassifications only lower oversight when the origin is `allow` with `allowCommit`.
 3. **Snapshot leakage of non-pattern secrets.** The redactor catches known formats. An arbitrary high-entropy string that is not a known secret format can still appear (the user can enable email/phone masking).
 4. **Service worker lifetime.** Chrome may suspend the MV3 worker; in-memory approval state is lost and pending approvals resolve as denied.
-5. **Race windows.** A ref resolved from an old snapshot may point at a different element after the page changes; Chaperone re-reads the element before acting, but a page can change between describe and click.
+5. **Race windows.** A ref resolved from an old snapshot may point at a different element after the page changes; actions re-verify the element fingerprint in the same content-script call, but a page can still change state between that check and the click's event dispatch.
+6. **Iframes are a blind spot.** The content script runs only in the top frame. Content inside iframes is neither shown in snapshots nor operable through refs, so it cannot be *acted* on - but injection text hidden in an iframe is also not flagged in findings. A user could still be socially engineered by reading the frame themselves.
+7. **Browser restart resets taint and grants.** Both live in `chrome.storage.session`, which Chrome clears on restart. Grants resetting is fail-closed; taint resetting is fail-open for the taint rule until content is read again.
+8. **Local same-user attackers.** Any process running as the user can read the token file and the extension's storage. The Origin check and HMAC stop *other* origins, not same-user code with filesystem access.
+9. **Cross-extension impersonation on the origin check.** By default the bridge accepts any `chrome-extension://` Origin as a first pass; the HMAC is the real gate. Pin `CHAPERONE_EXTENSION_ORIGIN` to your extension's id to tighten it.
+10. **Audit log suffix truncation.** Deleting the newest lines leaves a valid prefix. Copy the log elsewhere if you need a complete history.
+11. **Closed shadow roots and cross-origin iframes** are still invisible to the snapshot even after the open-shadow-root fix.
