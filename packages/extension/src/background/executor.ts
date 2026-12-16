@@ -152,10 +152,15 @@ async function assertRiskUnchanged(
   // element of the same class. Compare what the element actually is.
   const before = approved.fingerprint;
   const after = current.fingerprint;
-  if (before.tag !== after.tag || before.role !== after.role || before.label !== after.label) {
+  const changed: string[] = [];
+  if (before.nodeId !== after.nodeId) changed.push("node identity");
+  if (before.role !== after.role) changed.push(`role ${before.role} -> ${after.role}`);
+  if (before.name !== after.name) changed.push(`name "${before.name}" -> "${after.name}"`);
+  if (before.formAction !== after.formAction) changed.push(`form target ${before.formAction} -> ${after.formAction}`);
+  if (changed.length > 0) {
     throw new ToolCallError(
       "target-changed",
-      `The element behind ${ref} was swapped while approval was pending (${before.tag} "${before.label}" -> ${after.tag} "${after.label}"); take a fresh snapshot and retry.`,
+      `The element behind ${ref} changed while approval was pending (${changed.join(", ")}); take a fresh snapshot and retry.`,
     );
   }
 }

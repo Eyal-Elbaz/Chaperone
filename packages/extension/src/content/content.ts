@@ -21,6 +21,7 @@ import {
   scrollPage,
   typeInto,
   waitFor,
+  type RefFingerprint,
 } from "./dom";
 
 export const CONTENT_READY = "chaperone:content-ready";
@@ -29,8 +30,8 @@ export type ContentRequest =
   | { op: "ping" }
   | { op: "snapshot"; masking: MaskingOptions; maxChars: number; patterns: PatternLists }
   | { op: "describe"; ref: string; patterns: PatternLists }
-  | { op: "click"; ref: string; expected?: { tag: string; role: string; label: string } }
-  | { op: "type"; ref: string; text: string; submit?: boolean; expected?: { tag: string; role: string; label: string } }
+  | { op: "click"; ref: string; expected?: RefFingerprint }
+  | { op: "type"; ref: string; text: string; submit?: boolean; expected?: RefFingerprint }
   | { op: "press_key"; key: string }
   | { op: "scroll"; deltaY: number }
   | { op: "wait_for"; ref?: string; text?: string; timeoutMs: number };
@@ -44,7 +45,7 @@ export type ContentResponse =
       findings: string[];
       truncated: boolean;
     }
-  | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry; fingerprint: { tag: string; role: string; label: string } }
+  | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry; fingerprint: RefFingerprint }
   | { ok: true; op: "action"; detail: string }
   | { ok: true; op: "ping"; href: string }
   | { ok: false; error: string };
@@ -100,14 +101,27 @@ function hiddenTextFindings(patterns: PatternLists): string[] {
   return findings;
 }
 
-function assertExpected(ref: string, expected?: { tag: string; role: string; label: string }): void {
+export function fingerprintFor(ref: string): RefFingerprint | undefined {
+  const base = fingerprintRef(ref);
+  if (!base) return undefined;
+  const element = resolveRef(ref);
+  if (!element) return undefined;
+  return { ...base, name: computeAccessibleName(element).trim() || base.name };
+}
+
+// Runs synchronously in the same call that performs the action, so a page
+// timer cannot swap the node between the check and the click.
+function assertExpected(ref: string, expected?: RefFingerprint): void {
   if (!expected) return;
-  const current = fingerprintRef(ref);
+  const current = fingerprintFor(ref);
   if (!current) throw new Error(`ref ${ref} no longer resolves`);
-  if (current.tag !== expected.tag || current.role !== expected.role || current.label !== expected.label) {
-    throw new Error(
-      `target changed since approval (${expected.tag} "${expected.label}" -> ${current.tag} "${current.label}")`,
-    );
+  const changed: string[] = [];
+  if (current.nodeId !== expected.nodeId) changed.push("node identity");
+  if (current.role !== expected.role) changed.push(`role ${expected.role} -> ${current.role}`);
+  if (current.name !== expected.name) changed.push(`name "${expected.name}" -> "${current.name}"`);
+  if (current.formAction !== expected.formAction) changed.push(`form target ${expected.formAction} -> ${current.formAction}`);
+  if (changed.length > 0) {
+    throw new Error(`target changed since approval (${changed.join(", ")}); take a fresh snapshot and retry`);
   }
 }
 
@@ -142,14 +156,9 @@ export function handleRequest(request: ContentRequest): ContentResponse {
       }
       case "describe": {
         const { entry, signals } = describeRef(request.ref, request.patterns);
-        const fingerprint = fingerprintRef(request.ref);
-        return {
-          ok: true,
-          op: "describe",
-          signals,
-          entry,
-          fingerprint: { tag: fingerprint?.tag ?? "", role: fingerprint?.role ?? "", label: fingerprint?.label ?? "" },
-        };
+        const fingerprint = fingerprintFor(request.ref);
+        if (!fingerprint) throw new Error(`ref ${request.ref} no longer resolves`);
+        return { ok: true, op: "describe", signals, entry, fingerprint };
       }
       case "click": {
         assertExpected(request.ref, request.expected);

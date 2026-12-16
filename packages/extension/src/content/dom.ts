@@ -8,6 +8,21 @@ let refSeq = 0;
 // cannot forge, move or read them, and a new snapshot invalidates old refs.
 const refElements = new Map<string, HTMLElement>();
 
+// Stable per-node identity: a page that swaps in a lookalike element gets a
+// different id, so a stale approval can never land on the replacement.
+const nodeIds = new WeakMap<Element, number>();
+let nodeSeq = 0;
+
+export function nodeIdFor(element: Element): number {
+  let id = nodeIds.get(element);
+  if (id === undefined) {
+    nodeSeq += 1;
+    id = nodeSeq;
+    nodeIds.set(element, id);
+  }
+  return id;
+}
+
 function buildRef(): string {
   refSeq += 1;
   return `e${refSeq}`;
@@ -254,19 +269,26 @@ export function resolveRef(ref: string): HTMLElement | undefined {
 
 export interface RefFingerprint {
   ref: string;
+  nodeId: number;
   tag: string;
   role: string;
-  label: string;
+  name: string;
+  visibleText: string;
+  formAction: string;
 }
 
 export function fingerprintRef(ref: string): RefFingerprint | undefined {
   const element = resolveRef(ref);
   if (!element) return undefined;
+  const form = element.closest("form");
   return {
     ref,
+    nodeId: nodeIdFor(element),
     tag: element.tagName.toLowerCase(),
     role: element.getAttribute("role") ?? "",
-    label: (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 120),
+    name: (element.getAttribute("aria-label") ?? "").trim(),
+    visibleText: (element.textContent ?? "").trim().slice(0, 200),
+    formAction: form?.getAttribute("action") ?? "",
   };
 }
 

@@ -87,7 +87,7 @@ describe("adversarial DOM", () => {
     const after = fingerprintRef(ref);
     // The old element is detached, so the ref no longer resolves at all.
     expect(after).toBeUndefined();
-    expect(before.label).toBe("Delete account");
+    expect(before.visibleText).toBe("Delete account");
   });
 
   test("iframe content is a known blind spot: neither visible nor operable", () => {
