@@ -1,0 +1,249 @@
+import {
+  parsePolicy,
+  type ApprovalRequest,
+  type AttachedTabInfo,
+  type PolicyConfig,
+} from "@chaperone/shared";
+
+interface StateResponse {
+  ok: boolean;
+  state: {
+    tabs: AttachedTabInfo[];
+    status: "connected" | "disconnected" | "auth-failed";
+    policy: PolicyConfig;
+    taint: string[];
+  };
+}
+
+async function send<T>(message: Record<string, unknown>): Promise<T> {
+  return chrome.runtime.sendMessage(message) as Promise<T>;
+}
+
+function el<T extends HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`missing #${id}`);
+  return element as T;
+}
+
+let approvals: ApprovalRequest[] = [];
+const countdowns = new Map<string, ReturnType<typeof setInterval>>();
+
+function renderApprovals(): void {
+  const container = el("approvals");
+  container.replaceChildren();
+  el("approvals-empty").classList.toggle("hidden", approvals.length > 0);
+  for (const request of approvals) {
+    const card = document.createElement("div");
+    card.className = "approval-card";
+    const head = document.createElement("div");
+    head.className = "head";
+    const action = document.createElement("strong");
+    action.textContent = request.action;
+    const risk = document.createElement("span");
+    risk.className = `risk risk-${request.risk}`;
+    risk.textContent = request.risk;
+    head.append(action, risk);
+
+    const dl = document.createElement("dl");
+    const rows: Array<[string, string]> = [
+      ["Origin", request.origin],
+      ["Target", request.targetLabel],
+      ["Reason", request.reason],
+    ];
+    for (const [label, value] of rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      dl.append(dt, dd);
+    }
+    const countdown = document.createElement("dd");
+    countdown.className = "countdown";
+    const deadline = request.requestedAt + request.timeoutMs;
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      countdown.textContent = remaining > 0 ? `auto-deny in ${remaining}s` : "expired";
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    const existing = countdowns.get(request.id);
+    if (existing) clearInterval(existing);
+    countdowns.set(request.id, timer);
+    const dtTimeout = document.createElement("dt");
+    dtTimeout.textContent = "Timeout";
+    dl.append(dtTimeout, countdown);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const respond = (approved: boolean, grantMinutes?: number) => {
+      void send({
+        type: "chaperone:resolve-approval",
+        response: { id: request.id, approved, grantMinutes },
+      }).then(() => {
+        approvals = approvals.filter((entry) => entry.id !== request.id);
+        renderApprovals();
+      });
+    };
+    const approve = document.createElement("button");
+    approve.className = "primary";
+    approve.textContent = "Approve once";
+    approve.addEventListener("click", () => respond(true));
+    const deny = document.createElement("button");
+    deny.className = "secondary";
+    deny.textContent = "Deny";
+    deny.addEventListener("click", () => respond(false));
+    actions.append(approve, deny);
+    if (request.risk !== "commit" && request.risk !== "navigation" && request.grantMinutes > 0) {
+      const grant = document.createElement("button");
+      grant.className = "secondary";
+      grant.textContent = `Allow ${request.risk} here for ${request.grantMinutes} min`;
+      grant.addEventListener("click", () => respond(true, request.grantMinutes));
+      actions.append(grant);
+    }
+    card.append(head, dl, actions);
+    container.append(card);
+  }
+}
+
+function renderTabs(tabs: AttachedTabInfo[], taint: string[]): void {
+  const container = el("tabs");
+  container.replaceChildren();
+  el("tabs-empty").classList.toggle("hidden", tabs.length > 0);
+  el("taint").textContent = taint.length > 0 ? taint.join(", ") : "none";
+  for (const tab of tabs) {
+    const card = document.createElement("div");
+    card.className = "tab-card";
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = tab.title;
+    const origin = document.createElement("div");
+    origin.className = "origin small";
+    origin.textContent = tab.origin;
+    meta.append(title, origin);
+    const detach = document.createElement("button");
+    detach.className = "secondary small";
+    detach.textContent = "Detach";
+    detach.addEventListener("click", () => void send({ type: "chaperone:detach", tabId: tab.tabId }).then(refresh));
+    card.append(meta, detach);
+    container.append(card);
+  }
+  el("agent-badge").classList.toggle("hidden", tabs.length === 0);
+  el<HTMLButtonElement>("kill").disabled = tabs.length === 0;
+}
+
+function renderPolicy(policy: PolicyConfig): void {
+  const list = el("policy-list");
+  list.replaceChildren();
+  const entries: Array<[string, { mode: string; allowCommit: boolean }]> = [
+    ["(default)", policy.defaultOrigin],
+    ...Object.entries(policy.origins),
+  ];
+  for (const [origin, entry] of entries) {
+    const item = document.createElement("div");
+    item.className = "list-item";
+    const text = document.createElement("span");
+    text.textContent = `${origin} - ${entry.mode}${entry.allowCommit ? " +commit" : ""}`;
+    item.append(text);
+    if (origin !== "(default)") {
+      const remove = document.createElement("button");
+      remove.className = "secondary small";
+      remove.textContent = "Reset";
+      remove.addEventListener("click", () => {
+        void (async () => {
+          const next = structuredClone(policy);
+          delete next.origins[origin];
+          await send({ type: "chaperone:set-policy", policy: next });
+          await refresh();
+        })();
+      });
+      item.append(remove);
+    }
+    list.append(item);
+  }
+  el<HTMLTextAreaElement>("policy-json").value = JSON.stringify(policy, null, 2);
+}
+
+function renderStatus(status: string): void {
+  const pill = el("status");
+  pill.textContent = status;
+  pill.className = `pill ${status === "connected" ? "pill-on" : status === "auth-failed" ? "pill-agent" : "pill-off"}`;
+}
+
+async function refresh(): Promise<void> {
+  const response = await send<StateResponse>({ type: "chaperone:get-state" });
+  if (!response.ok) return;
+  renderStatus(response.state.status);
+  renderTabs(response.state.tabs, response.state.taint);
+  renderPolicy(response.state.policy);
+}
+
+el("kill").addEventListener("click", () => void send({ type: "chaperone:detach-all" }).then(refresh));
+
+for (const nav of document.querySelectorAll<HTMLButtonElement>(".nav")) {
+  nav.addEventListener("click", () => {
+    for (const other of document.querySelectorAll(".nav")) other.classList.toggle("active", other === nav);
+    for (const view of document.querySelectorAll<HTMLElement>(".view")) {
+      view.classList.toggle("hidden", view.id !== `view-${nav.dataset.view}`);
+    }
+  });
+}
+
+el("policy-save").addEventListener("click", () => {
+  void (async () => {
+    const origin = el<HTMLInputElement>("policy-origin").value.trim();
+    if (!origin) return;
+    const mode = el<HTMLSelectElement>("policy-mode").value as "block" | "read-only" | "ask" | "allow";
+    const allowCommit = el<HTMLInputElement>("policy-allow-commit").checked;
+    const current = await send<StateResponse>({ type: "chaperone:get-state" });
+    if (!current.ok) return;
+    const policy = structuredClone(current.state.policy);
+    policy.origins[origin] = { mode, allowCommit };
+    await send({ type: "chaperone:set-policy", policy });
+    await refresh();
+  })();
+});
+
+el("policy-json-save").addEventListener("click", () => {
+  void (async () => {
+    el("policy-error").textContent = "";
+    try {
+      const parsed = parsePolicy(JSON.parse(el<HTMLTextAreaElement>("policy-json").value));
+      await send({ type: "chaperone:set-policy", policy: parsed });
+      await refresh();
+    } catch (error) {
+      el("policy-error").textContent = error instanceof Error ? error.message : String(error);
+    }
+  })();
+});
+
+el("settings-save").addEventListener("click", () => {
+  void (async () => {
+    await send({
+      type: "chaperone:settings",
+      settings: {
+        serverUrl: el<HTMLInputElement>("server-url").value.trim() || "ws://127.0.0.1:47100",
+        authToken: el<HTMLInputElement>("auth-token").value.trim(),
+      },
+    });
+    el<HTMLInputElement>("auth-token").value = "";
+    await refresh();
+  })();
+});
+
+void (async () => {
+  const settings = (await send<{ ok: boolean; settings: { serverUrl: string } }>({
+    type: "chaperone:settings",
+  })) as { ok: boolean; settings: { serverUrl: string; authToken: string } };
+  if (settings.ok) el<HTMLInputElement>("server-url").value = settings.settings.serverUrl;
+  await refresh();
+})();
+
+chrome.runtime.onMessage.addListener((message: { type?: string; approvals?: ApprovalRequest[] }) => {
+  if (message?.type === "chaperone:approvals-changed" && message.approvals) {
+    approvals = message.approvals;
+    renderApprovals();
+  }
+  if (message?.type === "chaperone:state") void refresh();
+});

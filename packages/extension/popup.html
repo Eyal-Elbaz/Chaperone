@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Chaperone</title>
+    <link rel="stylesheet" href="./src/ui/ui.css" />
+  </head>
+  <body class="popup">
+    <header class="brand">
+      <span class="shield" aria-hidden="true">◈</span>
+      <h1>Chaperone</h1>
+      <span id="status" class="pill pill-off">offline</span>
+    </header>
+    <section class="row">
+      <button id="attach" class="primary">Attach this tab</button>
+      <button id="detach" class="secondary">Detach</button>
+    </section>
+    <section id="tabs" class="tabs"></section>
+    <section class="row">
+      <button id="open-panel" class="secondary">Open side panel</button>
+      <button id="kill" class="danger">Detach everything</button>
+    </section>
+    <p id="hint" class="hint"></p>
+    <script type="module" src="./src/ui/popup.ts"></script>
+  </body>
+</html>

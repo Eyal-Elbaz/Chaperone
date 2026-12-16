@@ -12,6 +12,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@chaperone/shared": "workspace:*"
+    "@chaperone/shared": "workspace:*",
+    "dom-accessibility-api": "^0.7.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "happy-dom": "^21.0.4",
+    "vite": "^8.4.4"
   }
 }

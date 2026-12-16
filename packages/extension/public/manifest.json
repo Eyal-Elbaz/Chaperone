@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Chaperone",
+  "description": "Browser-aware safety layer for AI agents operating tabs you explicitly attach.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "activeTab", "scripting", "storage", "sidePanel"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Chaperone", "default_popup": "popup.html" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,51 @@
+import type { AttachedTabInfo } from "@chaperone/shared";
+
+const STORAGE_KEY = "chaperone:attached-tabs";
+
+export type AttachedTab = AttachedTabInfo;
+
+export async function loadAttachedTabs(): Promise<AttachedTab[]> {
+  const stored = await chrome.storage.session.get(STORAGE_KEY);
+  return (stored[STORAGE_KEY] as AttachedTab[] | undefined) ?? [];
+}
+
+export async function saveAttachedTabs(tabs: AttachedTab[]): Promise<void> {
+  await chrome.storage.session.set({ [STORAGE_KEY]: tabs });
+}
+
+export function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function toAttachedTab(tab: chrome.tabs.Tab): AttachedTab | undefined {
+  const origin = originOf(tab.url);
+  if (origin === undefined || tab.id === undefined || tab.windowId === undefined) return undefined;
+  return {
+    tabId: tab.id,
+    windowId: tab.windowId,
+    url: tab.url ?? "",
+    title: tab.title ?? "(untitled)",
+    origin,
+    attachedAt: Date.now(),
+  };
+}
+
+export function patternForOrigin(origin: string): string {
+  const url = new URL(origin);
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+export async function ensureOriginPermission(origin: string): Promise<boolean> {
+  if (originOf(origin) === undefined) return false;
+  const pattern = patternForOrigin(origin);
+  const granted = await chrome.permissions.contains({ origins: [pattern] });
+  if (granted) return true;
+  return chrome.permissions.request({ origins: [pattern] });
+}

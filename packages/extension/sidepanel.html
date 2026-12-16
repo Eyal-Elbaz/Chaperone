@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Chaperone</title>
+    <link rel="stylesheet" href="./src/ui/ui.css" />
+  </head>
+  <body class="panel">
+    <header class="brand">
+      <span class="shield" aria-hidden="true">◈</span>
+      <h1>Chaperone</h1>
+      <span id="status" class="pill pill-off">offline</span>
+      <span id="agent-badge" class="pill pill-agent hidden">agent attached</span>
+      <button id="kill" class="danger small">Detach all</button>
+    </header>
+
+    <nav class="tabs-nav">
+      <button data-view="approvals" class="nav active">Approvals</button>
+      <button data-view="tabs" class="nav">Tabs</button>
+      <button data-view="policy" class="nav">Policy</button>
+      <button data-view="settings" class="nav">Settings</button>
+    </nav>
+
+    <main>
+      <section id="view-approvals" class="view">
+        <p id="approvals-empty" class="muted">No pending approvals.</p>
+        <div id="approvals"></div>
+      </section>
+
+      <section id="view-tabs" class="view hidden">
+        <p id="tabs-empty" class="muted">No tabs attached. Attach one from the popup.</p>
+        <div id="tabs"></div>
+        <p class="muted small">Taint (origins whose content the agent has read): <span id="taint">none</span></p>
+      </section>
+
+      <section id="view-policy" class="view hidden">
+        <div class="field">
+          <label for="policy-origin">Origin</label>
+          <input id="policy-origin" placeholder="https://example.com" />
+        </div>
+        <div class="field">
+          <label for="policy-mode">Mode</label>
+          <select id="policy-mode">
+            <option value="block">block</option>
+            <option value="read-only">read-only</option>
+            <option value="ask">ask</option>
+            <option value="allow">allow</option>
+          </select>
+        </div>
+        <div class="field checkbox">
+          <input type="checkbox" id="policy-allow-commit" />
+          <label for="policy-allow-commit">Allow commit actions on this origin</label>
+        </div>
+        <button id="policy-save" class="primary">Save origin policy</button>
+        <div id="policy-list" class="list"></div>
+        <details>
+          <summary>Advanced: edit full policy JSON</summary>
+          <textarea id="policy-json" spellcheck="false" rows="14"></textarea>
+          <button id="policy-json-save" class="secondary">Validate &amp; save JSON</button>
+          <p id="policy-error" class="error"></p>
+        </details>
+      </section>
+
+      <section id="view-settings" class="view hidden">
+        <div class="field">
+          <label for="server-url">MCP server WebSocket URL</label>
+          <input id="server-url" placeholder="ws://127.0.0.1:47100" />
+        </div>
+        <div class="field">
+          <label for="auth-token">Auth token (from ~/.local/share/chaperone/token)</label>
+          <input id="auth-token" type="password" autocomplete="off" />
+        </div>
+        <button id="settings-save" class="primary">Save &amp; reconnect</button>
+        <p class="muted small">
+          The token is stored in this browser profile and used for an HMAC challenge-response; it is never sent over the wire.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="./src/ui/sidepanel.ts"></script>
+  </body>
+</html>

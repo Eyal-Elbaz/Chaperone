@@ -1,0 +1,284 @@
+import {
+  RateLimiter,
+  evaluatePolicy,
+  originPolicyFor,
+  redactText,
+  untrustedBlock,
+  formatFindings,
+  type ApprovalRequest,
+  type MaskingOptions,
+  type PolicyConfig,
+  type RiskClass,
+  type ToolMeta,
+} from "@chaperone/shared";
+import type { ContentRequest, ContentResponse } from "../content/content";
+import { requestApproval } from "./approvals";
+import { addGrant, addTaint, loadGrants, loadTaint } from "./policy-state";
+import type { AttachedTab } from "./tabs";
+
+export class ToolCallError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface ExecutorDeps {
+  tabs: () => AttachedTab[];
+  policy: () => Promise<PolicyConfig>;
+  masking: () => Promise<MaskingOptions>;
+  sendToTab: (tabId: number, request: ContentRequest) => Promise<ContentResponse>;
+  limiter: RateLimiter;
+}
+
+export type ExecutorOutcome =
+  | { ok: true; data: { meta: ToolMeta; result: unknown } }
+  | { ok: false; error: { code: string; message: string } };
+
+function defaultTab(tabs: AttachedTab[], requested?: number): AttachedTab {
+  if (requested !== undefined) {
+    const found = tabs.find((tab) => tab.tabId === requested);
+    if (!found) throw new ToolCallError("tab-not-attached", `Tab ${requested} is not attached. Attach it from the extension UI first.`);
+    return found;
+  }
+  if (tabs.length === 0) throw new ToolCallError("no-tabs", "No tabs are attached. Attach one from the extension UI first.");
+  if (tabs.length > 1) throw new ToolCallError("ambiguous-tab", "More than one tab is attached; pass tab explicitly.");
+  return tabs[0]!;
+}
+
+function requireString(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new ToolCallError("invalid-args", `Missing required string argument "${key}".`);
+  }
+  return value;
+}
+
+async function gate(
+  deps: ExecutorDeps,
+  origin: string,
+  risk: RiskClass,
+  action: string,
+  targetLabel: string,
+  reason: string,
+): Promise<{ meta: ToolMeta } | { error: { code: string; message: string } }> {
+  const policy = await deps.policy();
+  const grants = await loadGrants();
+  const taint = await loadTaint();
+  const outcome = evaluatePolicy({ origin, risk, policy, grants, taint: { sourceOrigins: taint } });
+  if (outcome.decision === "allow") {
+    return { meta: { origin, risk: outcome.risk, decision: "allow", approver: "policy" } };
+  }
+  if (outcome.decision === "deny") {
+    return {
+      error: {
+        code: "policy-denied",
+        message: `${outcome.explanation} (${outcome.code})`,
+      },
+    };
+  }
+  const originPolicy = originPolicyFor(policy, origin);
+  const request: ApprovalRequest = {
+    id: crypto.randomUUID(),
+    origin,
+    risk,
+    action,
+    targetLabel,
+    reason,
+    requestedAt: Date.now(),
+    timeoutMs: policy.approvalTimeoutMs,
+    grantMinutes: policy.approvalGrantMinutes,
+  };
+  const decision = await requestApproval(request);
+  if (!decision.approved) {
+    return { error: { code: "approval-denied", message: `The user did not approve this ${risk} action on ${origin}.` } };
+  }
+  if (decision.grantMinutes && decision.grantMinutes > 0 && risk !== "commit" && risk !== "navigation") {
+    await addGrant(origin, risk, decision.grantMinutes);
+  }
+  return { meta: { origin, risk, decision: "ask", approver: "user" } };
+}
+
+function checkRate(deps: ExecutorDeps, tool: string, policy: PolicyConfig): void {
+  const rule = policy.rateLimits.perTool[tool] ?? policy.rateLimits.default;
+  const result = deps.limiter.check(tool, rule.max, rule.windowMs);
+  if (!result.allowed) {
+    throw new ToolCallError("rate-limited", `Rate limit for ${tool} exceeded; retry in ${Math.ceil(result.retryAfterMs / 1000)}s.`);
+  }
+}
+
+export async function executeTool(
+  deps: ExecutorDeps,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<ExecutorOutcome> {
+  try {
+    const result = await dispatch(deps, tool, args);
+    return { ok: true, data: result };
+  } catch (error) {
+    if (error instanceof ToolCallError) {
+      return { ok: false, error: { code: error.code, message: error.message } };
+    }
+    return { ok: false, error: { code: "internal", message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+async function dispatch(
+  deps: ExecutorDeps,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ meta: ToolMeta; result: unknown }> {
+  const reason = requireString(args, "reason").trim();
+  if (reason.length < 3) throw new ToolCallError("invalid-args", "reason must be a short non-empty explanation.");
+  const policy = await deps.policy();
+  const masking = await deps.masking();
+  const tabs = deps.tabs();
+
+  switch (tool) {
+    case "list_attached_tabs": {
+      checkRate(deps, tool, policy);
+      const summary = tabs.map((tab) => ({
+        tabId: tab.tabId,
+        title: tab.title,
+        url: tab.url,
+        origin: tab.origin,
+        mode: originPolicyFor(policy, tab.origin).mode,
+        allowCommit: originPolicyFor(policy, tab.origin).allowCommit,
+      }));
+      return {
+        meta: { origin: "chrome-extension://self", risk: "read", decision: "allow", approver: "policy" },
+        result: summary,
+      };
+    }
+    case "detach": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      return {
+        meta: { origin: tab.origin, risk: "read", decision: "allow", approver: "policy" },
+        result: { detached: tab.tabId },
+      };
+    }
+    case "navigate": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const url = requireString(args, "url");
+      let target: URL;
+      try {
+        target = new URL(url);
+      } catch {
+        throw new ToolCallError("invalid-args", "url must be absolute.");
+      }
+      if (target.protocol !== "http:" && target.protocol !== "https:") {
+        throw new ToolCallError("invalid-args", "Only http(s) URLs can be navigated.");
+      }
+      const crossOrigin = target.origin !== tab.origin;
+      const risk: RiskClass = crossOrigin ? "navigation" : "interact";
+      const gateResult = await gate(deps, tab.origin, risk, `navigate ${tab.tabId}`, target.origin, reason);
+      if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      const hasPermission = await chrome.permissions.contains({
+        origins: [`${target.protocol}//${target.hostname}/*`],
+      });
+      if (!hasPermission) {
+        throw new ToolCallError(
+          "origin-permission-missing",
+          `The extension has no host permission for ${target.origin}. The user must attach or grant that origin.`,
+        );
+      }
+      await chrome.tabs.update(tab.tabId, { url: target.toString() });
+      return { meta: gateResult.meta, result: { navigated: target.toString(), crossOrigin } };
+    }
+    case "snapshot": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const response = await deps.sendToTab(tab.tabId, { op: "snapshot", masking, maxChars: policy.snapshotMaxChars });
+      if (!response.ok || response.op !== "snapshot") {
+        throw new ToolCallError("snapshot-failed", !response.ok ? response.error : "unexpected response");
+      }
+      await addTaint(tab.origin);
+      const header = `Tab ${tab.tabId} ${tab.origin}${response.truncated ? " (truncated)" : ""}\n${response.text}`;
+      const body = `${untrustedBlock(tab.url, header)}${formatFindings(
+        response.findings.map((finding) => ({ kind: "injection" as const, detail: finding })),
+      )}`;
+      return {
+        meta: { origin: tab.origin, risk: "read", decision: "allow", approver: "policy" },
+        result: body,
+      };
+    }
+    case "click": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const ref = requireString(args, "ref");
+      const described = await deps.sendToTab(tab.tabId, { op: "describe", ref });
+      if (!described.ok || described.op !== "describe") {
+        throw new ToolCallError("ref-invalid", !described.ok ? described.error : "unexpected response");
+      }
+      const gateResult = await gate(deps, tab.origin, described.entry.risk, `click ${ref}`, described.entry.label, reason);
+      if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      const response = await deps.sendToTab(tab.tabId, { op: "click", ref });
+      if (!response.ok) throw new ToolCallError("click-failed", response.error);
+      return { meta: gateResult.meta, result: { clicked: ref, label: described.entry.label } };
+    }
+    case "type": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const ref = requireString(args, "ref");
+      const text = requireString(args, "text");
+      const described = await deps.sendToTab(tab.tabId, { op: "describe", ref });
+      if (!described.ok || described.op !== "describe") {
+        throw new ToolCallError("ref-invalid", !described.ok ? described.error : "unexpected response");
+      }
+      const gateResult = await gate(deps, tab.origin, described.entry.risk, `type into ${ref}`, described.entry.label, reason);
+      if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      const response = await deps.sendToTab(tab.tabId, {
+        op: "type",
+        ref,
+        text,
+        submit: args.submit === true,
+      });
+      if (!response.ok) throw new ToolCallError("type-failed", response.error);
+      return {
+        meta: gateResult.meta,
+        result: { typed: redactText(text, masking), ref, label: described.entry.label },
+      };
+    }
+    case "press_key": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const key = requireString(args, "key");
+      const risk: RiskClass = key.toLowerCase() === "enter" ? "commit" : "interact";
+      const gateResult = await gate(deps, tab.origin, risk, `press ${key}`, "focused element", reason);
+      if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      const response = await deps.sendToTab(tab.tabId, { op: "press_key", key });
+      if (!response.ok) throw new ToolCallError("key-failed", response.error);
+      return { meta: gateResult.meta, result: { key } };
+    }
+    case "scroll": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const deltaY = typeof args.deltaY === "number" ? args.deltaY : 600;
+      const gateResult = await gate(deps, tab.origin, "interact", "scroll", "page", reason);
+      if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      const response = await deps.sendToTab(tab.tabId, { op: "scroll", deltaY });
+      if (!response.ok) throw new ToolCallError("scroll-failed", response.error);
+      return { meta: gateResult.meta, result: { scrolled: deltaY } };
+    }
+    case "wait_for": {
+      checkRate(deps, tool, policy);
+      const tab = defaultTab(tabs, args.tab as number | undefined);
+      const ref = typeof args.ref === "string" ? args.ref : undefined;
+      const text = typeof args.text === "string" ? args.text : undefined;
+      if (!ref && !text) throw new ToolCallError("invalid-args", "wait_for needs ref or text.");
+      const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : 10_000;
+      const response = await deps.sendToTab(tab.tabId, { op: "wait_for", ref, text, timeoutMs });
+      if (!response.ok) throw new ToolCallError("wait-failed", response.error);
+      return {
+        meta: { origin: tab.origin, risk: "read", decision: "allow", approver: "policy" },
+        result: { detail: response.op === "action" ? response.detail : "appeared" },
+      };
+    }
+    default:
+      throw new ToolCallError("unknown-tool", `Unknown tool ${tool}.`);
+  }
+}

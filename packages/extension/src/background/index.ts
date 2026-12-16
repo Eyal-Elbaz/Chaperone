@@ -1,0 +1,273 @@
+import {
+  RateLimiter,
+  DEFAULT_POLICY,
+  type ApprovalResponse,
+  type RiskClass,
+} from "@chaperone/shared";
+import { cancelAllApprovals, resolveApproval } from "./approvals";
+import { executeTool } from "./executor";
+import {
+  addGrant,
+  clearGrants,
+  clearTaint,
+  loadPolicy,
+  loadTaint,
+  savePolicy,
+} from "./policy-state";
+import {
+  ensureOriginPermission,
+  loadAttachedTabs,
+  originOf,
+  saveAttachedTabs,
+  toAttachedTab,
+  type AttachedTab,
+} from "./tabs";
+import { WsClient, type ExtensionSettings } from "./ws-client";
+import type { ContentRequest, ContentResponse } from "../content/content";
+
+const SETTINGS_KEY = "chaperone:settings";
+const DEFAULT_SERVER_URL = "ws://127.0.0.1:47100";
+
+const limiter = new RateLimiter();
+let attachedTabs: AttachedTab[] = [];
+let lastActivity = Date.now();
+let ws: WsClient | undefined;
+let connectionStatus: "connected" | "disconnected" | "auth-failed" = "disconnected";
+
+async function loadSettings(): Promise<ExtensionSettings> {
+  const stored = await chrome.storage.local.get(SETTINGS_KEY);
+  const settings = stored[SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
+  return {
+    serverUrl: settings?.serverUrl ?? DEFAULT_SERVER_URL,
+    authToken: settings?.authToken ?? "",
+  };
+}
+
+function broadcastState(): void {
+  void chrome.runtime
+    .sendMessage({
+      type: "chaperone:state",
+      state: { tabs: attachedTabs, status: connectionStatus },
+    })
+    .catch(() => {});
+}
+
+async function ensureWs(): Promise<WsClient> {
+  if (ws) return ws;
+  const settings = await loadSettings();
+  ws = new WsClient(settings, {
+    onStatus: (status) => {
+      connectionStatus = status;
+      broadcastState();
+      if (status === "connected") ws?.sendTabs(attachedTabs);
+    },
+    onApprovalResponse: (id, approved) => resolveApproval({ id, approved }),
+    onToolCall: (requestId, tool, args) => {
+      void handleToolCall(requestId, tool, args);
+    },
+  });
+  ws.connect();
+  return ws;
+}
+
+async function handleToolCall(requestId: string, tool: string, args: Record<string, unknown>): Promise<void> {
+  lastActivity = Date.now();
+  const client = ws;
+  if (!client) return;
+  if (tool === "detach") {
+    const tabId = typeof args.tab === "number" ? args.tab : attachedTabs[0]?.tabId;
+    if (tabId !== undefined) await detachTab(tabId);
+  }
+  const outcome = await executeTool(
+    {
+      tabs: () => attachedTabs,
+      policy: loadPolicy,
+      masking: async () => (await loadPolicy()).masking,
+      sendToTab,
+      limiter,
+    },
+    tool,
+    args,
+  );
+  if (outcome.ok) client.sendToolResult(requestId, true, outcome.data);
+  else client.sendToolResult(requestId, false, outcome.error);
+  broadcastState();
+}
+
+async function sendToTab(tabId: number, request: ContentRequest): Promise<ContentResponse> {
+  const tab = attachedTabs.find((entry) => entry.tabId === tabId);
+  if (!tab) throw new Error(`tab ${tabId} is not attached`);
+  try {
+    return (await chrome.tabs.sendMessage(tabId, request)) as ContentResponse;
+  } catch {
+    // The content script may be missing after a reload; inject once and retry.
+    await injectContent(tabId);
+    return (await chrome.tabs.sendMessage(tabId, request)) as ContentResponse;
+  }
+}
+
+async function attachTab(tabId: number): Promise<AttachedTab | undefined> {
+  const tab = await chrome.tabs.get(tabId);
+  const attached = toAttachedTab(tab);
+  if (!attached) return undefined;
+  const granted = await ensureOriginPermission(attached.origin);
+  if (!granted) return undefined;
+  if (attachedTabs.some((entry) => entry.tabId === tabId)) return attachedTabs.find((entry) => entry.tabId === tabId);
+  attachedTabs.push(attached);
+  await saveAttachedTabs(attachedTabs);
+  await injectContent(tabId);
+  lastActivity = Date.now();
+  broadcastState();
+  ws?.sendTabs(attachedTabs);
+  return attached;
+}
+
+async function injectContent(tabId: number): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  } catch {
+    // Already injected, or a restricted page; sendToTab surfaces real errors.
+  }
+}
+
+async function detachTab(tabId: number): Promise<void> {
+  attachedTabs = attachedTabs.filter((entry) => entry.tabId !== tabId);
+  await saveAttachedTabs(attachedTabs);
+  broadcastState();
+  ws?.sendTabs(attachedTabs);
+}
+
+async function detachAll(): Promise<number[]> {
+  const ids = attachedTabs.map((tab) => tab.tabId);
+  attachedTabs = [];
+  await saveAttachedTabs(attachedTabs);
+  cancelAllApprovals();
+  await clearGrants();
+  await clearTaint();
+  broadcastState();
+  ws?.sendTabs(attachedTabs);
+  return ids;
+}
+
+async function idleCheck(): Promise<void> {
+  const policy = await loadPolicy();
+  if (policy.idleTimeoutMs > 0 && attachedTabs.length > 0 && Date.now() - lastActivity > policy.idleTimeoutMs) {
+    await detachAll();
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+});
+
+chrome.action.onClicked.addListener((tab) => {
+  if (tab.windowId !== undefined) void chrome.sidePanel.open({ windowId: tab.windowId });
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  const entry = attachedTabs.find((tab) => tab.tabId === tabId);
+  if (!entry) return;
+  if (changeInfo.url) {
+    const origin = originOf(changeInfo.url);
+    if (origin === undefined || origin !== entry.origin) {
+      // Leaving the granted origin ends the attachment.
+      void detachTab(tabId);
+      return;
+    }
+    entry.url = changeInfo.url;
+    void saveAttachedTabs(attachedTabs);
+  }
+  if (changeInfo.status === "complete") void injectContent(tabId);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (attachedTabs.some((tab) => tab.tabId === tabId)) void detachTab(tabId);
+});
+
+chrome.permissions.onRemoved.addListener((removed) => {
+  const origins = removed.origins ?? [];
+  for (const pattern of origins) {
+    const tab = attachedTabs.find((entry) => {
+      try {
+        return pattern.includes(new URL(entry.origin).hostname);
+      } catch {
+        return false;
+      }
+    });
+    if (tab) void detachTab(tab.tabId);
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message !== "object" || typeof message.type !== "string") return false;
+  switch (message.type as string) {
+    case "chaperone:attach-active": {
+      const tabId = (sender.tab?.id ?? message.tabId) as number | undefined;
+      if (tabId === undefined) {
+        sendResponse({ ok: false, error: "no active tab" });
+        return false;
+      }
+      void attachTab(tabId).then((attached) => sendResponse({ ok: attached !== undefined, attached }));
+      return true;
+    }
+    case "chaperone:detach": {
+      void detachTab(message.tabId as number).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    case "chaperone:detach-all": {
+      void detachAll().then((ids) => sendResponse({ ok: true, detached: ids }));
+      return true;
+    }
+    case "chaperone:get-state": {
+      void (async () => {
+        const policy = await loadPolicy();
+        sendResponse({
+          ok: true,
+          state: { tabs: attachedTabs, status: connectionStatus, policy, taint: await loadTaint() },
+        });
+      })();
+      return true;
+    }
+    case "chaperone:resolve-approval": {
+      resolveApproval(message.response as ApprovalResponse);
+      sendResponse({ ok: true });
+      return false;
+    }
+    case "chaperone:settings": {
+      void (async () => {
+        if (message.settings) {
+          await chrome.storage.local.set({ [SETTINGS_KEY]: message.settings });
+          ws?.disconnect();
+          ws = undefined;
+          await ensureWs();
+        }
+        sendResponse({ ok: true, settings: await loadSettings() });
+      })();
+      return true;
+    }
+    case "chaperone:set-policy": {
+      void (async () => {
+        await savePolicy(message.policy ?? DEFAULT_POLICY);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+    case "chaperone:grant": {
+      void (async () => {
+        const { origin, risk, minutes } = message as { origin: string; risk: RiskClass; minutes: number };
+        await addGrant(origin, risk, minutes);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+    default:
+      return false;
+  }
+});
+
+void (async () => {
+  attachedTabs = await loadAttachedTabs();
+  await ensureWs();
+  setInterval(() => void idleCheck(), 30_000);
+})();
+
