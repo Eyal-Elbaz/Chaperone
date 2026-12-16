@@ -1,4 +1,4 @@
-import { DEFAULT_PATTERNS, matchesAnyPattern } from "./patterns";
+import { DEFAULT_PATTERNS, matchPatternAnyForm } from "./patterns";
 import type { ElementSignals, PatternLists, RiskAssessment, RiskClass } from "./types";
 
 export interface ClassifyInput {
@@ -117,7 +117,7 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
   const tag = signals.tagName.toLowerCase();
   const role = (signals.role || "").toLowerCase();
 
-  const commitPattern = matchesAnyPattern(name, patterns.commit);
+  const commitPattern = matchPatternAnyForm(name, patterns.commit);
   if (commitPattern) {
     reasons.push(`target label matches commit pattern "${commitPattern}"`);
   }
@@ -164,7 +164,7 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
     if (type === "password") reasons.push("password field");
     else if (type === "file") reasons.push("file input");
     else reasons.push("editable field");
-    const writePattern = matchesAnyPattern(name, patterns.write);
+    const writePattern = matchPatternAnyForm(name, patterns.write);
     if (writePattern) reasons.push(`target label matches write pattern "${writePattern}"`);
     return { risk: "write", reasons };
   }
@@ -175,7 +175,7 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
   }
 
   if (INTERACTIVE_ROLES.has(role) || tag === "a" || tag === "button" || tag === "summary") {
-    const interactPattern = matchesAnyPattern(name, patterns.interact);
+    const interactPattern = matchPatternAnyForm(name, patterns.interact);
     if (interactPattern) reasons.push(`target label matches interact pattern "${interactPattern}"`);
     reasons.push(`interactive control (${role || tag})`);
     return { risk: "interact", reasons };
