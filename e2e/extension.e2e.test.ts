@@ -498,6 +498,24 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  for (const [mechanism, path] of [
+    ["meta refresh", "/redirect-meta.html"],
+    ["location change", "/redirect-script.html"],
+  ] as const) {
+    test(`a cross-origin ${mechanism} after attach detaches the tab`, async () => {
+      const { page, tabId } = await attachFixture(path);
+      // The page redirects to localhost (a different origin) after ~1s.
+      await page.waitForTimeout(2500);
+      expect(page.url()).toContain("localhost");
+      const state = (await uiPage.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+      )) as { state: { tabs: Array<{ tabId: number; origin: string }> } };
+      // The redirected tab is no longer attached under its old origin.
+      expect(state.state.tabs.some((tab) => tab.tabId === tabId)).toBe(false);
+      await page.close();
+    });
+  }
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

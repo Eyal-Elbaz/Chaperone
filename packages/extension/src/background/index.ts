@@ -25,6 +25,7 @@ import {
 } from "./tabs";
 import { WsClient, type ExtensionSettings } from "./ws-client";
 import { verifyFrameOrigin } from "./frame-origin";
+import { decideOriginChange } from "./origin-change";
 import type { ContentRequest, ContentResponse } from "../content/content";
 
 const SETTINGS_KEY = "chaperone:settings";
@@ -220,20 +221,21 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   const entry = attachedTabs.find((tab) => tab.tabId === tabId);
   if (!entry) return;
   if (changeInfo.url) {
-    const origin = originOf(changeInfo.url);
-    if (origin === undefined || origin !== entry.origin) {
-      // Leaving the granted origin ends the attachment, unless the new origin
-      // was itself attached (a multi-tab workflow across allowed sites).
-      if (origin !== undefined && attachedTabs.some((tab) => tab.tabId !== tabId && tab.origin === origin)) {
-        entry.url = changeInfo.url;
-        void saveAttachedTabs(attachedTabs);
-        return;
-      }
+    const action = decideOriginChange(entry, changeInfo.url, attachedTabs);
+    if (action.kind === "detach") {
       void detachTab(tabId);
       return;
     }
-    entry.url = changeInfo.url;
+    entry.url = action.url;
+    if (action.kind === "repoint") {
+      // The tab is now on another attached origin; policy is evaluated per
+      // origin at action time, and taint is global, so it is kept.
+      entry.origin = action.origin;
+      snapshotLinks.delete(tabId);
+    }
     void saveAttachedTabs(attachedTabs);
+    broadcastState();
+    ws?.sendTabs(attachedTabs);
   }
   if (changeInfo.status === "complete") void injectContent(tabId);
 });
