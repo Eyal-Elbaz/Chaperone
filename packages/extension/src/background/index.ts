@@ -347,6 +347,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 void (async () => {
+  // By default content scripts can read chrome.storage directly, which would
+  // expose the token, policy and taint. Only trusted extension contexts may.
+  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
   attachedTabs = await loadAttachedTabs();
   // Taint and grants live in session storage, which a browser restart clears.
   // If the epoch is gone, the safety state attached to these tabs is gone too,

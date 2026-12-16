@@ -516,6 +516,37 @@ describe("extension E2E", () => {
     });
   }
 
+  test("content-script code cannot read storage directly", async () => {
+    const { page, tabId } = await attachFixture("/index.html");
+    const saved = await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
+      serverUrl: "ws://127.0.0.1:47100",
+      authToken: "storage-secret-0123456789abcdefghijklmnop",
+    });
+    // The write is confirmed before the read, so the test cannot pass on timing.
+    expect((saved as { ok: boolean }).ok).toBe(true);
+    expect(JSON.stringify(saved)).toContain("storage-secret");
+    const reply = await worker.evaluate(
+      (tab) =>
+        chrome.scripting.executeScript({
+          target: { tabId: tab },
+          func: async () => {
+            try {
+              const local = await chrome.storage.local.get(null);
+              const session = await chrome.storage.session.get(null);
+              return JSON.stringify({ local, session });
+            } catch (error) {
+              return `blocked: ${String(error)}`;
+            }
+          },
+        }),
+      tabId,
+    );
+    const serialized = JSON.stringify(reply);
+    expect(serialized).not.toContain("storage-secret");
+    expect(serialized).not.toContain("chaperone:policy");
+    await page.close();
+  });
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
