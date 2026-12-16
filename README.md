@@ -69,6 +69,8 @@ agent  --stdio(MCP)-->  packages/server  --ws://127.0.0.1-->  packages/extension
 - `packages/extension` - content script (snapshot/refs/actions), background worker (policy enforcement, approvals, taint, grants, rate limits, idle detach), popup and side panel.
 - `fixtures/site` - the local demo/test site.
 
+Additional design notes: [click dispatch](./docs/CLICK_DISPATCH.md), [threat model](./docs/THREAT_MODEL.md).
+
 Policy enforcement lives in the extension because it sees the real DOM; the server only does a cheap first-pass check.
 
 ## Policy

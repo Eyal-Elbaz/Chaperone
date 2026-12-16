@@ -300,8 +300,35 @@ export function scrollIntoViewSafe(element: Element): void {
   }
 }
 
-export function clickElement(element: HTMLElement): void {
+/**
+ * Returns the element that would receive a real click at the target's
+ * location, or undefined when hit-testing is unavailable (no layout).
+ */
+export type HitTester = (x: number, y: number) => Element | null;
+
+export function coveringElement(element: HTMLElement, hitTest?: HitTester): Element | undefined {
+  const tester = hitTest ?? (typeof document.elementFromPoint === "function" ? (x, y) => document.elementFromPoint(x, y) : undefined);
+  if (!tester) return undefined;
+  const rect = element.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return undefined;
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const hit = tester(x, y);
+  if (!hit) return undefined;
+  if (hit === element || element.contains(hit) || hit.contains(element)) return undefined;
+  return hit;
+}
+
+export function clickElement(element: HTMLElement, hitTest?: HitTester): void {
   scrollIntoViewSafe(element);
+  // An overlay on top means the user would click the overlay, not this
+  // element. Refuse rather than act on something the user cannot see.
+  const covering = coveringElement(element, hitTest);
+  if (covering) {
+    throw new Error(
+      `target is covered by <${covering.tagName.toLowerCase()}>; refusing to click something the user cannot see`,
+    );
+  }
   element.focus?.({ preventScroll: true });
   element.click();
 }

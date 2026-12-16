@@ -547,6 +547,48 @@ describe("extension E2E", () => {
     await page.close();
   });
 
+  test("a click is refused when an overlay covers the target, but not for pointer-events:none", async () => {
+    const { page, tabId } = await attachFixture("/overlay.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "allow", allowCommit: true };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+      const snap = await snapshot(tabId);
+
+      const covered = await bridge.callTool("click", {
+        reason: "open the danger dialog",
+        ref: refFor(snap, (entry) => entry.label === "Delete account"),
+        tab: tabId,
+      });
+      expect(covered.ok).toBe(false);
+      if (!covered.ok) expect(covered.error.message).toContain("covered");
+      expect(await page.locator("#status").textContent()).toBe("");
+
+      const decorated = await bridge.callTool("click", {
+        reason: "save the form",
+        ref: refFor(snap, (entry) => entry.label === "Save changes"),
+        tab: tabId,
+      });
+      expect(decorated.ok).toBe(true);
+      expect(await page.locator("#status").textContent()).toBe("decorated clicked");
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

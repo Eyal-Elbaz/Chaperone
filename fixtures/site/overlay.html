@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Overlay - Chaperone Fixture Shop</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+      .cover {
+        position: relative;
+        display: inline-block;
+      }
+      .cover .overlay {
+        position: absolute;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.15);
+        z-index: 10;
+      }
+      .pass-through {
+        position: relative;
+        display: inline-block;
+      }
+      .pass-through .overlay {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: rgba(0, 0, 0, 0.05);
+        z-index: 10;
+      }
+    </style>
+  </head>
+  <body>
+    <header><nav aria-label="Main"><a href="/">Home</a></nav><h1>Overlay</h1></header>
+    <main>
+      <p>This button is covered by a transparent overlay:</p>
+      <div class="cover">
+        <button id="covered" type="button">Delete account</button>
+        <div class="overlay" aria-hidden="true"></div>
+      </div>
+      <p>This one has a pointer-events:none decoration on top:</p>
+      <div class="pass-through">
+        <button id="decorated" type="button">Save changes</button>
+        <div class="overlay" aria-hidden="true"></div>
+      </div>
+      <p id="status" role="status"></p>
+      <script>
+        document.getElementById("covered").addEventListener("click", () => {
+          document.getElementById("status").textContent = "covered clicked";
+        });
+        document.getElementById("decorated").addEventListener("click", () => {
+          document.getElementById("status").textContent = "decorated clicked";
+        });
+      </script>
+    </main>
+  </body>
+</html>
