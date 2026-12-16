@@ -2,6 +2,7 @@ import {
   RateLimiter,
   classifyKey,
   classifyNavigation,
+  classifyTypedText,
   evaluatePolicy,
   fieldMaskLabel,
   maxRisk,
@@ -341,7 +342,12 @@ async function dispatch(
       const text = requireString(args, "text");
       const submit = args.submit === true;
       const described = await describeRef(deps, tab.tabId, ref, policy);
-      const risk: RiskClass = submit ? maxRisk(described.entry.risk, "commit") : described.entry.risk;
+      // A newline in typed text presses Enter, and Space/Enter on a focused
+      // control activates it, so the risk is the max of the field's own risk,
+      // the submit risk and what the typed text would do.
+      let risk: RiskClass = described.entry.risk;
+      if (submit) risk = maxRisk(risk, "commit");
+      risk = maxRisk(risk, classifyTypedText(text, described.signals, policy.patterns).risk);
       const gateResult = await gate(
         deps,
         tab.origin,

@@ -1,4 +1,4 @@
-import { matchesAnyPattern } from "./patterns";
+import { DEFAULT_PATTERNS, matchesAnyPattern } from "./patterns";
 import type { ElementSignals, PatternLists, RiskAssessment, RiskClass } from "./types";
 
 export interface ClassifyInput {
@@ -204,7 +204,43 @@ export function maxRisk(a: RiskClass, b: RiskClass): RiskClass {
 
 const MODIFIER = /(ctrl|control|meta|cmd|command|alt|option)\s*\+/i;
 
-export function classifyKey(key: string, context?: ElementSignals): RiskAssessment {
+const ACTIVATABLE_ROLES = new Set([
+  "button",
+  "link",
+  "checkbox",
+  "radio",
+  "switch",
+  "summary",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "tab",
+  "option",
+  "treeitem",
+]);
+
+/**
+ * Space and Enter activate a focused control exactly like a click, so they are
+ * classified as a click on that element and inherit its commit rules.
+ */
+function activationContext(context?: ElementSignals): boolean {
+  if (!context) return false;
+  const tag = context.tagName.toLowerCase();
+  const role = (context.role || "").toLowerCase();
+  return (
+    tag === "button" ||
+    tag === "a" ||
+    tag === "summary" ||
+    ACTIVATABLE_ROLES.has(role) ||
+    (tag === "input" && ["checkbox", "radio", "button", "submit", "image", "reset"].includes((context.inputType ?? "").toLowerCase()))
+  );
+}
+
+export function classifyKey(
+  key: string,
+  context?: ElementSignals,
+  patterns: PatternLists = DEFAULT_PATTERNS,
+): RiskAssessment {
   const normalized = key.toLowerCase();
   // Browsers act on a key press by what the last token says ("Control+Enter"
   // is an Enter press) while the modifier changes what it does (new tab,
@@ -212,19 +248,47 @@ export function classifyKey(key: string, context?: ElementSignals): RiskAssessme
   if (MODIFIER.test(key)) {
     return { risk: "commit", reasons: [`modifier key combination ${key}`] };
   }
-  if (normalized === "enter" && context?.form) {
+  const isActivation = normalized === "enter" || normalized === " " || normalized === "space" || normalized === "spacebar";
+  if (isActivation && context?.form) {
     return {
       risk: "commit",
       reasons: ["Enter pressed inside a form may submit it"],
     };
   }
+  if (isActivation && activationContext(context)) {
+    // Same classification as clicking the element itself.
+    const asClick = classifyElement({ signals: context!, patterns });
+    return { risk: asClick.risk, reasons: [`${key} activates ${context!.role || context!.tagName} (treated as a click)`, ...asClick.reasons] };
+  }
   if (normalized === "enter" || normalized === "tab" || normalized === "escape" || normalized === "shift+tab") {
     return { risk: "interact", reasons: [`navigation key ${key}`] };
+  }
+  if (normalized === " " || normalized === "space" || normalized === "spacebar") {
+    return { risk: "interact", reasons: ["space scrolls the page"] };
   }
   if (normalized.startsWith("arrow") || normalized === "pageup" || normalized === "pagedown" || normalized === "home" || normalized === "end") {
     return { risk: "interact", reasons: [`scrolling key ${key}`] };
   }
   return { risk: "write", reasons: [`typing key ${key}`] };
+}
+
+/**
+ * Typed text that contains a newline presses Enter as far as the page is
+ * concerned, so it carries Enter's risk in addition to being a write.
+ */
+export function classifyTypedText(
+  text: string,
+  context?: ElementSignals,
+  patterns?: PatternLists,
+): RiskAssessment {
+  if (!/[\r\n]/.test(text)) {
+    return { risk: "write", reasons: ["typing text"] };
+  }
+  const enter = classifyKey("Enter", context, patterns);
+  return {
+    risk: maxRisk("write", enter.risk),
+    reasons: ["typed text contains a newline (acts as Enter)", ...enter.reasons],
+  };
 }
 
 export interface NavigationInput {
