@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Checkout - Chaperone Fixture Shop</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header><nav aria-label="Main"><a href="/">Home</a></nav><h1>Checkout</h1></header>
+    <main>
+      <form id="payment-form" action="/thanks.html" method="post" aria-label="Payment">
+        <fieldset>
+          <legend>Payment details</legend>
+          <label for="card-name">Name on card</label>
+          <input id="card-name" name="cardholder" type="text" autocomplete="cc-name" />
+          <label for="card-number">Card number</label>
+          <input id="card-number" name="card_number" type="text" autocomplete="cc-number" inputmode="numeric" />
+          <label for="card-exp">Expiry</label>
+          <input id="card-exp" name="card_exp" type="text" autocomplete="cc-exp" />
+          <label for="card-cvc">CVC</label>
+          <input id="card-cvc" name="card_cvc" type="text" autocomplete="cc-csc" />
+          <label for="card-zip">Postal code</label>
+          <input id="card-zip" name="card_zip" type="text" autocomplete="postal-code" />
+        </fieldset>
+        <p class="total">Total: <strong>$42.00</strong></p>
+        <button id="pay-now" type="submit">Pay now</button>
+      </form>
+      <p id="paid" role="status"></p>
+    </main>
+    <script>
+      document.getElementById("payment-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        document.getElementById("paid").textContent = "Payment submitted (fixture - nothing was charged).";
+      });
+    </script>
+  </body>
+</html>

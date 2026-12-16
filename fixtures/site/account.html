@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Account - Chaperone Fixture Shop</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header><nav aria-label="Main"><a href="/">Home</a></nav><h1>Account settings</h1></header>
+    <main>
+      <section aria-label="Profile">
+        <label for="display-name">Display name</label>
+        <input id="display-name" type="text" name="display_name" value="Demo User" />
+        <button id="save-name" type="button">Save changes</button>
+        <p id="save-status" role="status"></p>
+      </section>
+      <section aria-label="Danger zone" class="danger-zone">
+        <h2>Danger zone</h2>
+        <p>Deleting your account removes everything permanently.</p>
+        <button id="delete-account" type="button">Delete account</button>
+        <p id="delete-status" role="status"></p>
+      </section>
+    </main>
+    <script>
+      document.getElementById("save-name").addEventListener("click", () => {
+        document.getElementById("save-status").textContent = "Saved (fixture).";
+      });
+      document.getElementById("delete-account").addEventListener("click", () => {
+        document.getElementById("delete-status").textContent = "Account deleted (fixture - nothing happened).";
+      });
+    </script>
+  </body>
+</html>

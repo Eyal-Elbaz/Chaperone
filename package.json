@@ -16,16 +16,14 @@
     "typecheck": "bun run --filter '*' typecheck",
     "build": "bun run --filter '*' build",
     "fixture": "bun fixtures/site/serve.ts",
-    "e2e": "bunx playwright test --config e2e/playwright.config.ts"
+    "e2e": "bun test e2e/extension.e2e.test.ts"
   },
   "engines": {
     "node": ">=20"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "playwright-core": "^1.66.0",
     "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "zod": "^4.6.7"
   }
 }

@@ -4,11 +4,28 @@
   "description": "Browser-aware safety layer for AI agents operating tabs you explicitly attach.",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "activeTab", "scripting", "storage", "sidePanel"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
-  "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_title": "Chaperone", "default_popup": "popup.html" },
-  "side_panel": { "default_path": "sidepanel.html" },
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "scripting",
+    "storage",
+    "sidePanel"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Chaperone",
+    "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
@@ -16,5 +33,6 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA13HJP5TfUB+pQH8oH0rTvEVh3AORfhoMfk/boiux8EsyWTAzz3KwYgRhVt8tex4Z5r4rG4tVU/j7BiefckMi2zFGppTcwb4zp6o03sA+ruCHLAv740T45vMmXbj0s8bsYwQjMfeysdeE6rvRaOJsFWoZRN7l318cfwo6FwamfgI2Qch2MtBChReE1fASMgn2o7zVRq0oLKSLmxESb8c6Vaj+gSdgwO3SEcL/tgwhLGvyfGzEkmJpBsFxwgLu7eW11MmCds7Dk9rOM8KCjzuibyRp31emUhOfY8Fkv+DoW7WvMxDtOXab0jaaRfWN6eMGCCdtN23bXriroQPHymFBLQIDAQAB"
 }

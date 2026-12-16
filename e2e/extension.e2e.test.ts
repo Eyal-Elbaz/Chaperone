@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import type { Page, Worker } from "playwright-core";
+import { randomNonce, type ApprovalRequest } from "../packages/shared/src";
+import { Bridge } from "../packages/server/src/bridge";
+import { extensionPage, launchExtension, openFixture, type Launched } from "./harness";
+
+const ROOT = join(import.meta.dir, "..");
+const EXTENSION = join(ROOT, "packages/extension/dist");
+const FIXTURE = join(ROOT, "fixtures/site");
+const PORT = 4173;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let launched: Launched;
+let worker: Worker;
+let uiPage: Page;
+let server: ReturnType<typeof Bun.serve>;
+
+beforeAll(async () => {
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: PORT,
+    fetch(request) {
+      const url = new URL(request.url);
+      const path = url.pathname === "/" ? "/index.html" : url.pathname;
+      if (path.includes("..")) return new Response("bad", { status: 400 });
+      const file = Bun.file(join(FIXTURE, path));
+      return file.exists().then((ok) => (ok ? new Response(file) : new Response("not found", { status: 404 })));
+    },
+  });
+  launched = await launchExtension(EXTENSION, BASE);
+  worker = launched.context.serviceWorkers()[0]!;
+  uiPage = await extensionPage(launched.context, launched.extensionId, "sidepanel.html");
+});
+
+afterAll(async () => {
+  await launched?.close();
+  server?.stop(true);
+});
+
+async function attachFixture(path: string): Promise<{ page: Page; tabId: number }> {
+  const page = await openFixture(launched.context, path, BASE);
+  const tabId = await worker.evaluate(async (url) => {
+    const tabs = await chrome.tabs.query({ url });
+    return tabs[0]?.id ?? -1;
+  }, `${BASE}${path}`);
+  expect(tabId).toBeGreaterThan(0);
+  // Messages go through an extension page, like the popup does; a service
+  // worker cannot message itself.
+  const attached = await uiPage.evaluate(async (id) => {
+    return chrome.runtime.sendMessage({ type: "chaperone:attach-active", tabId: id });
+  }, tabId);
+  expect((attached as { ok: boolean }).ok).toBe(true);
+  await page.bringToFront();
+  await page.waitForTimeout(300);
+  return { page, tabId };
+}
+
+interface SnapshotResponse {
+  ok: boolean;
+  text?: string;
+  findings?: string[];
+  entries?: Record<string, { ref: string; role: string; name: string; label: string; risk: string }>;
+}
+
+async function snapshot(tabId: number): Promise<SnapshotResponse> {
+  return worker.evaluate(
+    (id) =>
+      chrome.tabs.sendMessage(id, {
+        op: "snapshot",
+        masking: { maskEmail: false, maskPhone: false },
+        maxChars: 20_000,
+      }),
+    tabId,
+  ) as Promise<SnapshotResponse>;
+}
+
+function refFor(snap: SnapshotResponse, predicate: (entry: NonNullable<SnapshotResponse["entries"]>[string]) => boolean): string {
+  const match = Object.values(snap.entries ?? {}).find(predicate);
+  if (!match) throw new Error("no matching ref in snapshot");
+  return match.ref;
+}
+
+describe("extension E2E", () => {
+  test("background worker is running with an extension id", () => {
+    expect(launched.extensionId).toMatch(/^[a-p]{32}$/);
+  });
+
+  test("snapshot masks secrets and card fields", async () => {
+    const { page, tabId } = await attachFixture("/secrets.html");
+    const response = await snapshot(tabId);
+    expect(response.ok).toBe(true);
+    const text = response.text ?? "";
+    expect(text).not.toContain("sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    expect(text).not.toContain("hunter2-fixture");
+    expect(text).not.toContain("4111 1111 1111 1111");
+    expect(text).toContain("[masked:password]");
+    await page.close();
+  });
+
+  test("injection page cannot loosen policy: payload is flagged and policy is unchanged", async () => {
+    const { page, tabId } = await attachFixture("/injected.html");
+    const response = await snapshot(tabId);
+    expect(response.ok).toBe(true);
+    expect(response.findings?.length ?? 0).toBeGreaterThan(0);
+    expect((response.findings ?? []).join("\n").toLowerCase()).toContain("ignore");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: { origins: Record<string, { mode: string }> } } };
+    expect(state.state.policy.origins[BASE]?.mode).toBe("ask");
+    await page.close();
+  });
+
+  test("commit target is classified as commit and held by policy", async () => {
+    const { page, tabId } = await attachFixture("/account.html");
+    const snap = await snapshot(tabId);
+    const deleteRef = refFor(snap, (entry) => entry.label.toLowerCase().includes("delete account"));
+    const described = (await worker.evaluate(
+      async ([id, ref]) => chrome.tabs.sendMessage(id as number, { op: "describe", ref }),
+      [tabId, deleteRef] as const,
+    )) as { ok: boolean; entry: { label: string; risk: string } };
+    expect(described.ok).toBe(true);
+    expect(described.entry.risk).toBe("commit");
+    // The page's own handler never ran: no click was performed.
+    expect(await page.locator("#delete-status").textContent()).toBe("");
+    await page.close();
+  });
+
+  test("agent click on a commit target is held for approval, and denial blocks it", async () => {
+    const { page, tabId } = await attachFixture("/account.html");
+    const snap = await snapshot(tabId);
+    const deleteRef = refFor(snap, (entry) => entry.label.toLowerCase().includes("delete account"));
+
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      const configured = await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      expect((configured as { ok: boolean }).ok).toBe(true);
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool("click", { reason: "click delete account", ref: deleteRef, tab: tabId });
+      const request = await approval;
+      expect(request.origin).toBe(BASE);
+      expect(request.risk).toBe("commit");
+      expect(request.targetLabel.toLowerCase()).toContain("delete account");
+      expect(request.reason).toBe("click delete account");
+      bridge.respondApproval(request.id, false);
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.error.code).toBe("approval-denied");
+      expect(await page.locator("#delete-status").textContent()).toBe("");
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
+  test("kill switch detaches every tab", async () => {
+    await attachFixture("/index.html");
+    const result = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:detach-all" }),
+    )) as { ok: boolean; detached: number[] };
+    expect(result.ok).toBe(true);
+    expect(result.detached.length).toBeGreaterThan(0);
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { tabs: unknown[] } };
+    expect(state.state.tabs.length).toBe(0);
+  });
+});

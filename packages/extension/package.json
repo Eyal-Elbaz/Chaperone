@@ -6,8 +6,8 @@
   "description": "Chrome MV3 extension that enforces the Chaperone browser-aware safety policy",
   "license": "MIT",
   "scripts": {
-    "build": "vite build",
-    "dev": "vite build --watch",
+    "build": "vite build && vite build --config vite.content.config.ts",
+    "dev": "vite build --watch & vite build --config vite.content.config.ts --watch",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

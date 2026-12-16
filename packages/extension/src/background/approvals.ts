@@ -15,6 +15,12 @@ const pending = new Map<string, PendingApproval>();
 
 const APPROVAL_TIMEOUT_CAP_MS = 5 * 60_000;
 
+let forward: (request: ApprovalRequest) => void = () => {};
+
+export function setApprovalForwarder(fn: (request: ApprovalRequest) => void): void {
+  forward = fn;
+}
+
 export function requestApproval(request: ApprovalRequest): Promise<ApprovalDecision> {
   return new Promise((resolve) => {
     const timeoutMs = Math.min(Math.max(request.timeoutMs, 1000), APPROVAL_TIMEOUT_CAP_MS);
@@ -25,6 +31,7 @@ export function requestApproval(request: ApprovalRequest): Promise<ApprovalDecis
     }, timeoutMs);
     pending.set(request.id, { request, resolve, timer });
     notifyPanel();
+    forward(request);
   });
 }
 

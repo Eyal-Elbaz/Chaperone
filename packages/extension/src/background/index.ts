@@ -4,7 +4,7 @@ import {
   type ApprovalResponse,
   type RiskClass,
 } from "@chaperone/shared";
-import { cancelAllApprovals, resolveApproval } from "./approvals";
+import { cancelAllApprovals, resolveApproval, setApprovalForwarder } from "./approvals";
 import { executeTool } from "./executor";
 import {
   addGrant,
@@ -66,6 +66,7 @@ async function ensureWs(): Promise<WsClient> {
       void handleToolCall(requestId, tool, args);
     },
   });
+  setApprovalForwarder((request) => ws?.sendApprovalRequest(request));
   ws.connect();
   return ws;
 }
@@ -202,12 +203,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== "object" || typeof message.type !== "string") return false;
   switch (message.type as string) {
     case "chaperone:attach-active": {
-      const tabId = (sender.tab?.id ?? message.tabId) as number | undefined;
+      const tabId = (message.tabId ?? sender.tab?.id) as number | undefined;
       if (tabId === undefined) {
         sendResponse({ ok: false, error: "no active tab" });
         return false;
       }
-      void attachTab(tabId).then((attached) => sendResponse({ ok: attached !== undefined, attached }));
+      void attachTab(tabId)
+        .then((attached) => sendResponse({ ok: attached !== undefined, attached }))
+        .catch((error: unknown) =>
+          sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+        );
       return true;
     }
     case "chaperone:detach": {
