@@ -1,0 +1,15 @@
+{
+  "name": "@chaperone/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Types, policy schema, risk classifier and redactor shared by the Chaperone extension and MCP server",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

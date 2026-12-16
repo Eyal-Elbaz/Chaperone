@@ -1,0 +1,31 @@
+{
+  "name": "chaperone",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser-aware safety layer for AI agents operating the user's own browser",
+  "license": "MIT",
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/extension"
+  ],
+  "scripts": {
+    "test": "bun run --filter '*' test",
+    "test:shared": "bun run --cwd packages/shared test",
+    "test:server": "bun run --cwd packages/server test",
+    "typecheck": "bun run --filter '*' typecheck",
+    "build": "bun run --filter '*' build",
+    "fixture": "bun fixtures/site/serve.ts",
+    "e2e": "bunx playwright test --config e2e/playwright.config.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

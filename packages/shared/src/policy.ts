@@ -1,0 +1,155 @@
+import type {
+  ApprovalGrant,
+  OriginPolicy,
+  PolicyConfig,
+  PolicyOutcome,
+  RiskClass,
+} from "./types";
+
+export interface EvaluateInput {
+  origin: string;
+  risk: RiskClass;
+  policy: PolicyConfig;
+  grants?: ApprovalGrant[];
+  now?: number;
+  taint?: { sourceOrigins: string[] } | undefined;
+}
+
+export const TOOL_RISK: Record<string, RiskClass> = {
+  list_attached_tabs: "read",
+  snapshot: "read",
+  click: "interact",
+  type: "write",
+  press_key: "write",
+  scroll: "interact",
+  navigate: "navigation",
+  wait_for: "read",
+  detach: "read",
+};
+
+export function originPolicyFor(policy: PolicyConfig, origin: string): OriginPolicy {
+  return policy.origins[origin] ?? policy.defaultOrigin;
+}
+
+function activeGrant(grants: ApprovalGrant[] | undefined, origin: string, risk: RiskClass, now: number): ApprovalGrant | undefined {
+  if (!grants) return undefined;
+  return grants.find((grant) => grant.origin === origin && grant.risk === risk && grant.expiresAt > now);
+}
+
+function commitAllowed(originPolicy: OriginPolicy, grants: ApprovalGrant[] | undefined, origin: string, now: number): boolean {
+  if (originPolicy.allowCommit) return true;
+  return activeGrant(grants, origin, "commit", now) !== undefined;
+}
+
+export function evaluatePolicy({ origin, risk, policy, grants, now = Date.now(), taint }: EvaluateInput): PolicyOutcome {
+  const originPolicy = originPolicyFor(policy, origin);
+  const base = { risk };
+
+  if (originPolicy.mode === "block") {
+    return {
+      ...base,
+      decision: "deny",
+      code: "origin-blocked",
+      explanation: `Origin ${origin} is blocked by policy.`,
+    };
+  }
+
+  const appPath = risk !== "navigation";
+  const tainted = appPath && taint !== undefined && taint.sourceOrigins.some((source) => source !== origin);
+  const taintSuffix = tainted
+    ? ` Content from ${taint!.sourceOrigins.filter((source) => source !== origin).join(", ")} was read in this session, so this action is treated as higher risk.`
+    : "";
+
+  if (risk === "read") {
+    return {
+      ...base,
+      decision: "allow",
+      code: "read-allow",
+      explanation: `Read-only actions are allowed on ${originPolicy.mode === "read-only" ? "read-only" : originPolicy.mode} origins.`,
+    };
+  }
+
+  if (originPolicy.mode === "read-only") {
+    return {
+      ...base,
+      decision: "deny",
+      code: "read-only",
+      explanation: `Origin ${origin} is read-only by policy.`,
+    };
+  }
+
+  if (tainted) {
+    return {
+      ...base,
+      decision: "ask",
+      code: "taint-approval",
+      explanation: `Cross-origin taint: approval required before acting on ${origin}.${taintSuffix}`,
+    };
+  }
+
+  if (risk === "navigation") {
+    if (originPolicy.mode === "allow") {
+      return {
+        ...base,
+        decision: "allow",
+        code: "navigation-allow",
+        explanation: `Origin ${origin} is fully allowed.`,
+      };
+    }
+    return {
+      ...base,
+      decision: "ask",
+      code: "navigation-approval",
+      explanation: `Navigation needs approval on ${origin} (mode: ${originPolicy.mode}).`,
+    };
+  }
+
+  if (risk === "commit") {
+    const granted = commitAllowed(originPolicy, grants, origin, now);
+    if (originPolicy.mode === "allow" && granted) {
+      return {
+        ...base,
+        decision: "allow",
+        code: "commit-allow",
+        explanation: `Commit actions are explicitly allowed on ${origin}.`,
+      };
+    }
+    return {
+      ...base,
+      decision: "ask",
+      code: originPolicy.mode === "allow" ? "commit-allow-requires-commit-permission" : "commit-approval",
+      explanation: `Commit actions always require approval unless the origin is explicitly set to allow commits.`,
+    };
+  }
+
+  const granted = activeGrant(grants, origin, risk, now) !== undefined;
+  if (originPolicy.mode === "allow" || granted || originPolicy.mode === "ask") {
+    if (originPolicy.mode === "ask" && !granted) {
+      return {
+        ...base,
+        decision: "ask",
+        code: "origin-ask",
+        explanation: `Origin ${origin} is set to ask for ${risk} actions.`,
+      };
+    }
+    return {
+      ...base,
+      decision: "allow",
+      code: granted ? "grant-allow" : "origin-allow",
+      explanation: granted
+        ? `A time-limited approval covers ${risk} actions on ${origin}.`
+        : `Origin ${origin} is fully allowed.`,
+    };
+  }
+
+  return {
+    ...base,
+    decision: "ask",
+    code: "default-ask",
+    explanation: `Approval required for ${risk} action on ${origin}.`,
+  };
+}
+
+export function makeGrant(origin: string, risk: RiskClass, minutes: number, now = Date.now()): ApprovalGrant {
+  return { origin, risk, expiresAt: now + minutes * 60_000 };
+}

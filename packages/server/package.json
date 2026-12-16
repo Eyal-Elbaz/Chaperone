@@ -1,0 +1,17 @@
+{
+  "name": "@chaperone/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local MCP server bridging AI agents to the Chaperone browser extension over a loopback WebSocket",
+  "license": "MIT",
+  "bin": {
+    "chaperone-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "bun src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

@@ -1,0 +1,211 @@
+import { matchesAnyPattern } from "./patterns";
+import type { ElementSignals, PatternLists, RiskAssessment, RiskClass } from "./types";
+
+export interface ClassifyInput {
+  signals: ElementSignals;
+  patterns: PatternLists;
+  currentOrigin?: string;
+}
+
+const SUBMIT_TYPES = new Set(["submit", "image", "button", "reset"]);
+const FIELD_TYPES = new Set([
+  "text",
+  "email",
+  "url",
+  "tel",
+  "number",
+  "date",
+  "datetime-local",
+  "month",
+  "week",
+  "time",
+  "password",
+  "search",
+  "range",
+  "color",
+]);
+
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "tab",
+  "switch",
+  "slider",
+  "spinbutton",
+  "combobox",
+  "option",
+  "summary",
+  "checkbox",
+  "radio",
+  "treeitem",
+]);
+
+const READ_ROLES = new Set([
+  "heading",
+  "paragraph",
+  "text",
+  "staticText",
+  "img",
+  "image",
+  "listitem",
+  "list",
+  "table",
+  "row",
+  "cell",
+  "columnheader",
+  "rowheader",
+  "article",
+  "region",
+  "banner",
+  "navigation",
+  "main",
+  "contentinfo",
+  "separator",
+  "caption",
+  "code",
+  "blockquote",
+]);
+
+function isFormField(signals: ElementSignals): boolean {
+  const tag = signals.tagName.toLowerCase();
+  if (tag === "textarea" || tag === "select") return true;
+  if (signals.isContentEditable) return true;
+  if (tag === "input") {
+    const type = (signals.inputType ?? "text").toLowerCase();
+    return FIELD_TYPES.has(type) || type === "file";
+  }
+  return false;
+}
+
+function isToggleField(signals: ElementSignals): boolean {
+  if (signals.tagName.toLowerCase() !== "input") return false;
+  const type = (signals.inputType ?? "").toLowerCase();
+  return type === "checkbox" || type === "radio";
+}
+
+function isSubmitControl(signals: ElementSignals): boolean {
+  const tag = signals.tagName.toLowerCase();
+  if (tag === "input" && SUBMIT_TYPES.has((signals.inputType ?? "").toLowerCase())) return true;
+  if (tag === "button") return true;
+  return false;
+}
+
+function crossOriginHref(href: string, currentOrigin?: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (!currentOrigin) return undefined;
+  return parsed.origin !== currentOrigin ? parsed.origin : undefined;
+}
+
+export function classifyElement({ signals, patterns, currentOrigin }: ClassifyInput): RiskAssessment {
+  const reasons: string[] = [];
+  const name = signals.accessibleName ?? signals.form?.label ?? "";
+  const tag = signals.tagName.toLowerCase();
+  const role = (signals.role || "").toLowerCase();
+
+  const commitPattern = matchesAnyPattern(name, patterns.commit);
+  if (commitPattern) {
+    reasons.push(`target label matches commit pattern "${commitPattern}"`);
+  }
+
+  const hrefOrigin = signals.href ? crossOriginHref(signals.href, currentOrigin) : undefined;
+
+  if (isSubmitControl(signals) && signals.form) {
+    if (signals.form.hasSensitiveInputs) {
+      reasons.push("submit control inside a form with sensitive inputs");
+      return { risk: "commit", reasons };
+    }
+    if (signals.form.isSearch) {
+      reasons.push("submit control inside a search form");
+      return { risk: "write", reasons };
+    }
+    reasons.push("submit control inside a form");
+    return { risk: "commit", reasons };
+  }
+
+  if (commitPattern) {
+    return { risk: "commit", reasons };
+  }
+
+  if (hrefOrigin) {
+    reasons.push(`link navigates to a different origin (${hrefOrigin})`);
+    return { risk: "navigation", reasons };
+  }
+
+  if (isSubmitControl(signals)) {
+    reasons.push("button control outside a form");
+    return { risk: "interact", reasons };
+  }
+
+  if (isToggleField(signals)) {
+    reasons.push("toggle control");
+    return { risk: "interact", reasons };
+  }
+
+  if (isFormField(signals)) {
+    const type = (signals.inputType ?? "").toLowerCase();
+    if (type === "password") reasons.push("password field");
+    else if (type === "file") reasons.push("file input");
+    else reasons.push("editable field");
+    const writePattern = matchesAnyPattern(name, patterns.write);
+    if (writePattern) reasons.push(`target label matches write pattern "${writePattern}"`);
+    return { risk: "write", reasons };
+  }
+
+  if (role === "checkbox" || role === "radio" || role === "switch") {
+    reasons.push(`interactive control (role ${role})`);
+    return { risk: "interact", reasons };
+  }
+
+  if (INTERACTIVE_ROLES.has(role) || tag === "a" || tag === "button" || tag === "summary") {
+    const interactPattern = matchesAnyPattern(name, patterns.interact);
+    if (interactPattern) reasons.push(`target label matches interact pattern "${interactPattern}"`);
+    reasons.push(`interactive control (${role || tag})`);
+    return { risk: "interact", reasons };
+  }
+
+  if (READ_ROLES.has(role)) {
+    reasons.push(`read-only content (${role})`);
+    return { risk: "read", reasons };
+  }
+
+  reasons.push(`no interactive behavior detected (${role || tag})`);
+  return { risk: "read", reasons };
+}
+
+const RISK_ORDER: Record<RiskClass, number> = {
+  read: 0,
+  interact: 1,
+  write: 2,
+  navigation: 3,
+  commit: 4,
+};
+
+export function maxRisk(a: RiskClass, b: RiskClass): RiskClass {
+  return RISK_ORDER[a] >= RISK_ORDER[b] ? a : b;
+}
+
+export function classifyKey(key: string, context?: ElementSignals): RiskAssessment {
+  const normalized = key.toLowerCase();
+  if (normalized === "enter" && context?.form) {
+    return {
+      risk: "commit",
+      reasons: ["Enter pressed inside a form may submit it"],
+    };
+  }
+  if (normalized === "enter" || normalized === "tab" || normalized === "escape") {
+    return { risk: "interact", reasons: [`navigation key ${key}`] };
+  }
+  if (normalized.startsWith("arrow") || normalized === "pageup" || normalized === "pagedown" || normalized === "home" || normalized === "end") {
+    return { risk: "interact", reasons: [`scrolling key ${key}`] };
+  }
+  return { risk: "write", reasons: [`typing key ${key}`] };
+}

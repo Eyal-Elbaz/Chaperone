@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test";
+import { evaluatePolicy, makeGrant } from "../src/policy";
+import { DEFAULT_POLICY } from "../src/policy-schema";
+import type { OriginPolicy, PolicyConfig, RiskClass } from "../src/types";
+
+const ORIGIN = "https://example.com";
+
+function policyWith(originPolicy: { mode: OriginPolicy["mode"]; allowCommit?: boolean }, overrides: Partial<PolicyConfig> = {}): PolicyConfig {
+  return {
+    ...DEFAULT_POLICY,
+    defaultOrigin: { mode: "read-only", allowCommit: false },
+    origins: { [ORIGIN]: { mode: originPolicy.mode, allowCommit: originPolicy.allowCommit ?? false } },
+    ...overrides,
+  };
+}
+
+interface Case {
+  name: string;
+  mode: OriginPolicy["mode"];
+  allowCommit?: boolean;
+  risk: RiskClass;
+  expect: "allow" | "deny" | "ask";
+  code: string;
+}
+
+const cases: Case[] = [
+  { name: "blocked origin denies reads", mode: "block", risk: "read", expect: "deny", code: "origin-blocked" },
+  { name: "blocked origin denies clicks", mode: "block", risk: "interact", expect: "deny", code: "origin-blocked" },
+  { name: "read-only allows reads", mode: "read-only", risk: "read", expect: "allow", code: "read-allow" },
+  { name: "read-only denies clicks", mode: "read-only", risk: "interact", expect: "deny", code: "read-only" },
+  { name: "read-only denies typing", mode: "read-only", risk: "write", expect: "deny", code: "read-only" },
+  { name: "read-only denies commits", mode: "read-only", risk: "commit", expect: "deny", code: "read-only" },
+  { name: "read-only denies navigation", mode: "read-only", risk: "navigation", expect: "deny", code: "read-only" },
+  { name: "ask asks for clicks", mode: "ask", risk: "interact", expect: "ask", code: "origin-ask" },
+  { name: "ask asks for typing", mode: "ask", risk: "write", expect: "ask", code: "origin-ask" },
+  { name: "ask asks for commits even without allowCommit", mode: "ask", risk: "commit", expect: "ask", code: "commit-approval" },
+  { name: "ask asks for navigation", mode: "ask", risk: "navigation", expect: "ask", code: "navigation-approval" },
+  { name: "ask allows reads", mode: "ask", risk: "read", expect: "allow", code: "read-allow" },
+  { name: "allow permits clicks", mode: "allow", risk: "interact", expect: "allow", code: "origin-allow" },
+  { name: "allow permits typing", mode: "allow", risk: "write", expect: "allow", code: "origin-allow" },
+  { name: "allow still holds commits without allowCommit", mode: "allow", risk: "commit", expect: "ask", code: "commit-allow-requires-commit-permission" },
+  { name: "allow with allowCommit permits commits", mode: "allow", allowCommit: true, risk: "commit", expect: "allow", code: "commit-allow" },
+  { name: "allow permits navigation", mode: "allow", risk: "navigation", expect: "allow", code: "navigation-allow" },
+];
+
+describe("evaluatePolicy", () => {
+  for (const testCase of cases) {
+    test(testCase.name, () => {
+      const outcome = evaluatePolicy({
+        origin: ORIGIN,
+        risk: testCase.risk,
+        policy: policyWith({ mode: testCase.mode, allowCommit: testCase.allowCommit ?? false }),
+      });
+      expect(outcome.decision).toBe(testCase.expect);
+      expect(outcome.code).toBe(testCase.code);
+    });
+  }
+
+  test("unknown origins fall back to the default policy", () => {
+    const policy = policyWith({ mode: "allow" });
+    const outcome = evaluatePolicy({ origin: "https://unknown.test", risk: "interact", policy });
+    expect(outcome.decision).toBe("deny");
+  });
+
+  test("an active grant upgrades ask to allow", () => {
+    const now = Date.now();
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "interact",
+      policy: policyWith({ mode: "ask" }),
+      grants: [makeGrant(ORIGIN, "interact", 10, now)],
+      now,
+    });
+    expect(outcome.decision).toBe("allow");
+    expect(outcome.code).toBe("grant-allow");
+  });
+
+  test("an expired grant is ignored", () => {
+    const now = Date.now();
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "interact",
+      policy: policyWith({ mode: "ask" }),
+      grants: [makeGrant(ORIGIN, "interact", 10, now - 20 * 60_000)],
+      now,
+    });
+    expect(outcome.decision).toBe("ask");
+  });
+
+  test("a grant does not cover a different risk class", () => {
+    const now = Date.now();
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "write",
+      policy: policyWith({ mode: "ask" }),
+      grants: [makeGrant(ORIGIN, "interact", 10, now)],
+      now,
+    });
+    expect(outcome.decision).toBe("ask");
+  });
+
+  test("a commit grant allows commit when allowCommit is false", () => {
+    const now = Date.now();
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "commit",
+      policy: policyWith({ mode: "allow" }),
+      grants: [makeGrant(ORIGIN, "commit", 5, now)],
+      now,
+    });
+    expect(outcome.decision).toBe("allow");
+  });
+
+  test("cross-origin taint forces approval for a commit", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "commit",
+      policy: policyWith({ mode: "allow", allowCommit: true }),
+      taint: { sourceOrigins: ["https://other.test"] },
+    });
+    expect(outcome.decision).toBe("ask");
+    expect(outcome.code).toBe("taint-approval");
+  });
+
+  test("same-origin content does not taint", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "interact",
+      policy: policyWith({ mode: "allow" }),
+      taint: { sourceOrigins: [ORIGIN] },
+    });
+    expect(outcome.decision).toBe("allow");
+  });
+
+  test("taint does not downgrade reads", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "read",
+      policy: policyWith({ mode: "read-only" }),
+      taint: { sourceOrigins: ["https://other.test"] },
+    });
+    expect(outcome.decision).toBe("allow");
+  });
+});
