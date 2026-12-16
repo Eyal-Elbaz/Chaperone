@@ -13,5 +13,13 @@
     "start": "bun src/index.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chaperone/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

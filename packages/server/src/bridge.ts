@@ -1,0 +1,255 @@
+import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  CLOSE_AUTH_FAILED,
+  CLOSE_BAD_ORIGIN,
+  CLOSE_PROTOCOL,
+  CLOSE_REPLACED,
+  PROTOCOL_VERSION,
+  challengeMessage,
+  computeChallengeResponse,
+  hmacSha256Base64Url,
+  safeEqual,
+  verifyChallengeResponse,
+  type ApprovalRequest,
+  type AttachedTabInfo,
+  type ClientToServerMessage,
+} from "@chaperone/shared";
+
+export interface BridgeOptions {
+  port: number;
+  token: string;
+  host?: string;
+  allowedOrigin?: (origin: string | undefined) => boolean;
+  requestTimeoutMs?: number;
+  logger?: (line: string) => void;
+}
+
+export type ToolCallOutcome =
+  | { ok: true; data: unknown }
+  | { ok: false; error: { code: string; message: string } };
+
+export class BridgeError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface PendingCall {
+  resolve: (outcome: ToolCallOutcome) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface BridgeEvents {
+  tabs: (tabs: AttachedTabInfo[]) => void;
+  approvalRequest: (request: ApprovalRequest) => void;
+  approvalResolved: (id: string, approved: boolean) => void;
+  killSwitch: (detached: number[]) => void;
+  connected: () => void;
+  disconnected: () => void;
+}
+
+export function defaultOriginCheck(origin: string | undefined): boolean {
+  const configured = process.env.CHAPERONE_EXTENSION_ORIGIN;
+  if (configured) return origin === configured;
+  return typeof origin === "string" && origin.startsWith("chrome-extension://");
+}
+
+export class Bridge extends EventEmitter {
+  private wss?: WebSocketServer;
+  private socket?: WebSocket;
+  private authed = false;
+  private pending = new Map<string, PendingCall>();
+  private tabs: AttachedTabInfo[] = [];
+  private readonly requestTimeoutMs: number;
+  private readonly allowedOrigin: (origin: string | undefined) => boolean;
+  private readonly logger: (line: string) => void;
+
+  constructor(private readonly options: BridgeOptions) {
+    super();
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
+    this.allowedOrigin = options.allowedOrigin ?? defaultOriginCheck;
+    this.logger = options.logger ?? (() => {});
+  }
+
+  get listening(): boolean {
+    return this.wss !== undefined;
+  }
+
+  get connected(): boolean {
+    return this.authed;
+  }
+
+  get attachedTabs(): AttachedTabInfo[] {
+    return [...this.tabs];
+  }
+
+  async start(port = this.options.port): Promise<number> {
+    const host = this.options.host ?? "127.0.0.1";
+    this.wss = new WebSocketServer({ host, port });
+    await new Promise<void>((resolve, reject) => {
+      this.wss!.once("listening", resolve);
+      this.wss!.once("error", reject);
+    });
+    this.wss.on("connection", (socket, request) => this.handleConnection(socket, request.headers.origin));
+    const address = this.wss.address();
+    return typeof address === "object" && address ? address.port : port;
+  }
+
+  async stop(): Promise<void> {
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, error: { code: "server-shutdown", message: "Server is shutting down." } });
+      this.pending.delete(id);
+    }
+    this.socket?.close(1001, "server shutdown");
+    this.socket = undefined;
+    this.authed = false;
+    await new Promise<void>((resolve) => {
+      if (!this.wss) return resolve();
+      this.wss.close(() => resolve());
+    });
+    this.wss = undefined;
+  }
+
+  async callTool(tool: string, args: Record<string, unknown>): Promise<ToolCallOutcome> {
+    if (!this.socket || !this.authed) {
+      throw new BridgeError("extension-not-connected", "The Chaperone extension is not connected.");
+    }
+    const requestId = randomUUID();
+    return new Promise<ToolCallOutcome>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        resolve({ ok: false, error: { code: "timeout", message: `No response for ${tool} within ${this.requestTimeoutMs}ms.` } });
+      }, this.requestTimeoutMs);
+      this.pending.set(requestId, { resolve, timer });
+      this.socket!.send(JSON.stringify({ type: "tool-call", requestId, tool, args }));
+    });
+  }
+
+  private handleConnection(socket: WebSocket, origin: string | undefined): void {
+    if (!this.allowedOrigin(origin)) {
+      this.logger(`rejected websocket connection from origin ${origin ?? "(none)"}`);
+      socket.close(CLOSE_BAD_ORIGIN, "origin not allowed");
+      return;
+    }
+    if (this.socket) {
+      this.logger("replacing existing extension connection");
+      this.socket.close(CLOSE_REPLACED, "replaced by a new connection");
+      this.failAllPending("extension-replaced", "A new extension connection replaced the old one.");
+    }
+    this.socket = socket;
+    this.authed = false;
+    const authState = { challengeId: randomUUID(), challenge: randomUUID() + randomUUID(), helloSeen: false };
+
+    socket.on("message", (raw) => {
+      void this.handleMessage(socket, raw.toString(), authState);
+    });
+    socket.on("close", () => {
+      if (this.socket === socket) {
+        this.socket = undefined;
+        this.authed = false;
+        this.tabs = [];
+        this.failAllPending("extension-disconnected", "The extension disconnected.");
+        this.emit("tabs", this.tabs);
+        this.emit("disconnected");
+      }
+    });
+    socket.on("error", (error) => this.logger(`websocket error: ${error.message}`));
+    socket.send(JSON.stringify({ type: "challenge", challengeId: authState.challengeId, challenge: authState.challenge }));
+  }
+
+  private async handleMessage(
+    socket: WebSocket,
+    raw: string,
+    state: { challengeId: string; challenge: string; helloSeen: boolean },
+  ): Promise<void> {
+    let message: ClientToServerMessage;
+    try {
+      message = JSON.parse(raw) as ClientToServerMessage;
+    } catch {
+      socket.close(CLOSE_PROTOCOL, "invalid json");
+      return;
+    }
+
+    if (!this.authed) {
+      if (message.type === "hello") {
+        if (message.protocol !== PROTOCOL_VERSION) {
+          socket.close(CLOSE_PROTOCOL, "protocol version mismatch");
+          return;
+        }
+        state.helloSeen = true;
+        return;
+      }
+      if (message.type === "auth-response") {
+        if (!state.helloSeen || message.challengeId !== state.challengeId) {
+          socket.close(CLOSE_AUTH_FAILED, "unexpected auth response");
+          return;
+        }
+        const valid = await verifyChallengeResponse(this.options.token, state.challenge, message.response);
+        if (!valid) {
+          this.logger("extension failed HMAC authentication");
+          socket.send(JSON.stringify({ type: "auth-failed", reason: "invalid response" }));
+          socket.close(CLOSE_AUTH_FAILED, "auth failed");
+          return;
+        }
+        this.authed = true;
+        socket.send(JSON.stringify({ type: "auth-ok", sessionId: randomUUID() }));
+        this.emit("connected");
+        return;
+      }
+      socket.close(CLOSE_AUTH_FAILED, "authenticate first");
+      return;
+    }
+
+    switch (message.type) {
+      case "tabs-updated":
+        this.tabs = message.tabs;
+        this.emit("tabs", this.tabs);
+        break;
+      case "tool-result": {
+        const pending = this.pending.get(message.requestId);
+        if (!pending) break;
+        clearTimeout(pending.timer);
+        this.pending.delete(message.requestId);
+        pending.resolve(message.ok ? { ok: true, data: message.data } : { ok: false, error: message.error });
+        break;
+      }
+      case "approval-request":
+        this.emit("approvalRequest", message.request);
+        break;
+      case "approval-resolved":
+        this.emit("approvalResolved", message.id, message.approved);
+        break;
+      case "kill-switch":
+        this.emit("killSwitch", message.detached);
+        break;
+      case "pong":
+        break;
+      default:
+        break;
+    }
+  }
+
+  private failAllPending(code: string, message: string): void {
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, error: { code, message } });
+      this.pending.delete(id);
+    }
+  }
+}
+
+export async function computeClientResponse(token: string, challenge: string): Promise<string> {
+  return computeChallengeResponse(token, challenge);
+}
+
+export async function debugSign(token: string, message: string): Promise<string> {
+  return hmacSha256Base64Url(token, message);
+}
+
+export { challengeMessage, safeEqual };

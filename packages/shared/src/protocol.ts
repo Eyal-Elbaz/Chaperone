@@ -32,6 +32,18 @@ export interface ToolError {
   message: string;
 }
 
+export interface ToolMeta {
+  origin: string;
+  risk: RiskClass;
+  decision: "allow" | "deny" | "ask";
+  approver: "policy" | "user" | "none";
+}
+
+export interface ToolResultData {
+  meta: ToolMeta;
+  result: unknown;
+}
+
 export const CLOSE_AUTH_FAILED = 4401;
 export const CLOSE_BAD_ORIGIN = 4403;
 export const CLOSE_PROTOCOL = 4400;

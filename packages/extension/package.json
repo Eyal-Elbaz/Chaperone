@@ -10,5 +10,8 @@
     "dev": "vite build --watch",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chaperone/shared": "workspace:*"
   }
 }
