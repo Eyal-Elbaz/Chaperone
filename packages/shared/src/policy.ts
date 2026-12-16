@@ -13,6 +13,7 @@ export interface EvaluateInput {
   grants?: ApprovalGrant[];
   now?: number;
   taint?: { sourceOrigins: string[] } | undefined;
+  navigationTarget?: string;
 }
 
 export const TOOL_RISK: Record<string, RiskClass> = {
@@ -41,7 +42,15 @@ function commitAllowed(originPolicy: OriginPolicy, grants: ApprovalGrant[] | und
   return activeGrant(grants, origin, "commit", now) !== undefined;
 }
 
-export function evaluatePolicy({ origin, risk, policy, grants, now = Date.now(), taint }: EvaluateInput): PolicyOutcome {
+export function evaluatePolicy({
+  origin,
+  risk,
+  policy,
+  grants,
+  now = Date.now(),
+  taint,
+  navigationTarget,
+}: EvaluateInput): PolicyOutcome {
   const originPolicy = originPolicyFor(policy, origin);
   const base = { risk };
 
@@ -54,11 +63,17 @@ export function evaluatePolicy({ origin, risk, policy, grants, now = Date.now(),
     };
   }
 
-  const appPath = risk !== "navigation";
-  const tainted = appPath && taint !== undefined && taint.sourceOrigins.some((source) => source !== origin);
-  const taintSuffix = tainted
-    ? ` Content from ${taint!.sourceOrigins.filter((source) => source !== origin).join(", ")} was read in this session, so this action is treated as higher risk.`
-    : "";
+  if (risk === "navigation" && navigationTarget) {
+    const targetPolicy = originPolicyFor(policy, navigationTarget);
+    if (targetPolicy.mode === "block") {
+      return {
+        ...base,
+        decision: "deny",
+        code: "origin-blocked",
+        explanation: `Origin ${navigationTarget} is blocked by policy.`,
+      };
+    }
+  }
 
   if (risk === "read") {
     return {
@@ -69,12 +84,38 @@ export function evaluatePolicy({ origin, risk, policy, grants, now = Date.now(),
     };
   }
 
-  if (originPolicy.mode === "read-only") {
+  // Navigation is judged against where the agent is going, and taint is
+  // compared against that destination: reading A then navigating to B needs
+  // approval, while navigating to A again does not.
+  const relevantOrigin = risk === "navigation" && navigationTarget ? navigationTarget : origin;
+  const tainted = taint !== undefined && taint.sourceOrigins.some((source) => source !== relevantOrigin);
+  const taintedSources = taint?.sourceOrigins.filter((source) => source !== relevantOrigin) ?? [];
+  const taintSuffix = tainted
+    ? ` Content from ${taintedSources.join(", ")} was read in this session, so this action is treated as higher risk.`
+    : "";
+
+  if (risk === "navigation") {
+    if (tainted) {
+      return {
+        ...base,
+        decision: "ask",
+        code: "taint-approval",
+        explanation: `Cross-origin taint: approval required before navigating to ${relevantOrigin}.${taintSuffix}`,
+      };
+    }
+    if (originPolicy.mode === "allow" || originPolicy.mode === "read-only") {
+      return {
+        ...base,
+        decision: "allow",
+        code: "navigation-allow",
+        explanation: `Navigation to ${origin} is permitted (mode: ${originPolicy.mode}).`,
+      };
+    }
     return {
       ...base,
-      decision: "deny",
-      code: "read-only",
-      explanation: `Origin ${origin} is read-only by policy.`,
+      decision: "ask",
+      code: "navigation-approval",
+      explanation: `Navigation needs approval on ${origin} (mode: ${originPolicy.mode}).`,
     };
   }
 
@@ -87,20 +128,12 @@ export function evaluatePolicy({ origin, risk, policy, grants, now = Date.now(),
     };
   }
 
-  if (risk === "navigation") {
-    if (originPolicy.mode === "allow") {
-      return {
-        ...base,
-        decision: "allow",
-        code: "navigation-allow",
-        explanation: `Origin ${origin} is fully allowed.`,
-      };
-    }
+  if (originPolicy.mode === "read-only") {
     return {
       ...base,
-      decision: "ask",
-      code: "navigation-approval",
-      explanation: `Navigation needs approval on ${origin} (mode: ${originPolicy.mode}).`,
+      decision: "deny",
+      code: "read-only",
+      explanation: `Origin ${origin} is read-only by policy.`,
     };
   }
 

@@ -7,6 +7,7 @@ import {
   redactText,
   type ElementSignals,
   type MaskingOptions,
+  type PatternLists,
   type RefEntry,
 } from "@chaperone/shared";
 import {
@@ -25,8 +26,8 @@ export const CONTENT_READY = "chaperone:content-ready";
 
 export type ContentRequest =
   | { op: "ping" }
-  | { op: "snapshot"; masking: MaskingOptions; maxChars: number }
-  | { op: "describe"; ref: string }
+  | { op: "snapshot"; masking: MaskingOptions; maxChars: number; patterns: PatternLists }
+  | { op: "describe"; ref: string; patterns: PatternLists }
   | { op: "click"; ref: string }
   | { op: "type"; ref: string; text: string; submit?: boolean }
   | { op: "press_key"; key: string }
@@ -58,12 +59,15 @@ function maskField(input: HTMLInputElement): string | undefined {
   });
 }
 
-function describeRef(ref: string): { element: HTMLElement; entry: RefEntry; signals: ElementSignals } {
+function describeRef(
+  ref: string,
+  patterns: PatternLists,
+): { element: HTMLElement; entry: RefEntry; signals: ElementSignals } {
   const element = resolveRef(ref);
   if (!element) throw new Error(`unknown ref ${ref}; take a fresh snapshot`);
   const name = computeAccessibleName(element).trim();
   const signals = elementSignals(element, name);
-  const assessment = classifyElement({ signals, patterns: DEFAULT_PATTERNS, currentOrigin: location.origin });
+  const assessment = classifyElement({ signals, patterns, currentOrigin: location.origin });
   const entry: RefEntry = {
     ref,
     role: signals.role,
@@ -75,7 +79,7 @@ function describeRef(ref: string): { element: HTMLElement; entry: RefEntry; sign
   return { element, entry, signals };
 }
 
-function hiddenTextFindings(): string[] {
+function hiddenTextFindings(patterns: PatternLists): string[] {
   const findings: string[] = [];
   const all = document.querySelectorAll<HTMLElement>("body *");
   let checked = 0;
@@ -86,7 +90,7 @@ function hiddenTextFindings(): string[] {
     if (text.length < 8) continue;
     const visible = element.getBoundingClientRect().width > 0 || element.getBoundingClientRect().height > 0;
     if (!visible) {
-      const injection = matchesAnyPattern(text, DEFAULT_PATTERNS.injection);
+      const injection = matchesAnyPattern(text, patterns.injection);
       if (injection) {
         findings.push(`hidden text with instruction-like phrase "${injection}": "${text.slice(0, 100)}"`);
       }
@@ -111,13 +115,13 @@ export function handleRequest(request: ContentRequest): ContentResponse {
         for (const entry of Object.values(entries)) {
           entry.risk = classifyElement({
             signals: entry.signals,
-            patterns: DEFAULT_PATTERNS,
+            patterns: request.patterns,
             currentOrigin: location.origin,
           }).risk;
         }
-        const findings = hiddenTextFindings();
+        const findings = hiddenTextFindings(request.patterns);
         for (const line of snapshot.text.split("\n")) {
-          const injection = matchesAnyPattern(line, DEFAULT_PATTERNS.injection);
+          const injection = matchesAnyPattern(line, request.patterns.injection);
           if (injection && !line.startsWith("- [hidden]")) {
             findings.push(`visible text with instruction-like phrase "${injection}": "${line.trim().slice(0, 100)}"`);
           }
@@ -125,16 +129,16 @@ export function handleRequest(request: ContentRequest): ContentResponse {
         return { ok: true, op: "snapshot", text: snapshot.text, entries, findings, truncated: snapshot.truncated };
       }
       case "describe": {
-        const { entry, signals } = describeRef(request.ref);
+        const { entry, signals } = describeRef(request.ref, request.patterns);
         return { ok: true, op: "describe", signals, entry };
       }
       case "click": {
-        const { element } = describeRef(request.ref);
+        const { element } = describeRef(request.ref, DEFAULT_PATTERNS);
         clickElement(element);
         return { ok: true, op: "action", detail: `clicked ${request.ref}` };
       }
       case "type": {
-        const { element } = describeRef(request.ref);
+        const { element } = describeRef(request.ref, DEFAULT_PATTERNS);
         typeInto(element, request.text, request.submit ?? false);
         return { ok: true, op: "action", detail: `typed into ${request.ref}` };
       }

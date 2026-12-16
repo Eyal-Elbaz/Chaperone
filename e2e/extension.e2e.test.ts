@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Page, Worker } from "playwright-core";
-import { randomNonce, type ApprovalRequest } from "../packages/shared/src";
+import { DEFAULT_PATTERNS, randomNonce, type ApprovalRequest } from "../packages/shared/src";
 import { Bridge } from "../packages/server/src/bridge";
 import { extensionPage, launchExtension, openFixture, type Launched } from "./harness";
 
@@ -65,13 +65,14 @@ interface SnapshotResponse {
 
 async function snapshot(tabId: number): Promise<SnapshotResponse> {
   return worker.evaluate(
-    (id) =>
-      chrome.tabs.sendMessage(id, {
+    ([id, patterns]) =>
+      chrome.tabs.sendMessage(id as number, {
         op: "snapshot",
         masking: { maskEmail: false, maskPhone: false },
         maxChars: 20_000,
+        patterns,
       }),
-    tabId,
+    [tabId, DEFAULT_PATTERNS] as const,
   ) as Promise<SnapshotResponse>;
 }
 
@@ -116,8 +117,9 @@ describe("extension E2E", () => {
     const snap = await snapshot(tabId);
     const deleteRef = refFor(snap, (entry) => entry.label.toLowerCase().includes("delete account"));
     const described = (await worker.evaluate(
-      async ([id, ref]) => chrome.tabs.sendMessage(id as number, { op: "describe", ref }),
-      [tabId, deleteRef] as const,
+      async ([id, ref, patterns]) =>
+        chrome.tabs.sendMessage(id as number, { op: "describe", ref, patterns }),
+      [tabId, deleteRef, DEFAULT_PATTERNS] as const,
     )) as { ok: boolean; entry: { label: string; risk: string } };
     expect(described.ok).toBe(true);
     expect(described.entry.risk).toBe("commit");
@@ -156,7 +158,11 @@ describe("extension E2E", () => {
       expect(request.risk).toBe("commit");
       expect(request.targetLabel.toLowerCase()).toContain("delete account");
       expect(request.reason).toBe("click delete account");
-      bridge.respondApproval(request.id, false);
+      // Approvals can only come from extension UI, never from the agent side.
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
       const outcome = await call;
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) expect(outcome.error.code).toBe("approval-denied");

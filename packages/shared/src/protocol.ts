@@ -23,7 +23,6 @@ export type ServerToClientMessage =
   | { type: "auth-ok"; sessionId: string }
   | { type: "auth-failed"; reason: string }
   | { type: "tool-call"; requestId: string; tool: string; args: Record<string, unknown> }
-  | { type: "approval-response"; response: ApprovalResponse }
   | { type: "ping" }
   | { type: "error"; code: string; message: string };
 

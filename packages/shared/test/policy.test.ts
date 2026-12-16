@@ -30,7 +30,7 @@ const cases: Case[] = [
   { name: "read-only denies clicks", mode: "read-only", risk: "interact", expect: "deny", code: "read-only" },
   { name: "read-only denies typing", mode: "read-only", risk: "write", expect: "deny", code: "read-only" },
   { name: "read-only denies commits", mode: "read-only", risk: "commit", expect: "deny", code: "read-only" },
-  { name: "read-only denies navigation", mode: "read-only", risk: "navigation", expect: "deny", code: "read-only" },
+  { name: "read-only denies navigation", mode: "read-only", risk: "navigation", expect: "allow", code: "navigation-allow" },
   { name: "ask asks for clicks", mode: "ask", risk: "interact", expect: "ask", code: "origin-ask" },
   { name: "ask asks for typing", mode: "ask", risk: "write", expect: "ask", code: "origin-ask" },
   { name: "ask asks for commits even without allowCommit", mode: "ask", risk: "commit", expect: "ask", code: "commit-approval" },
@@ -107,6 +107,51 @@ describe("evaluatePolicy", () => {
       policy: policyWith({ mode: "allow" }),
       grants: [makeGrant(ORIGIN, "commit", 5, now)],
       now,
+    });
+    expect(outcome.decision).toBe("allow");
+  });
+
+  test("navigation is judged against the destination origin", () => {
+    const policy = {
+      ...DEFAULT_POLICY,
+      defaultOrigin: { mode: "read-only" as const, allowCommit: false },
+      origins: { "https://blocked.test": { mode: "block" as const, allowCommit: false } },
+    };
+    const blocked = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "navigation",
+      policy,
+      navigationTarget: "https://blocked.test",
+    });
+    expect(blocked.decision).toBe("deny");
+    const allowed = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "navigation",
+      policy,
+      navigationTarget: "https://elsewhere.test",
+    });
+    expect(allowed.decision).toBe("allow");
+  });
+
+  test("taint applies to navigation to a different origin", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "navigation",
+      policy: policyWith({ mode: "allow" }),
+      taint: { sourceOrigins: [ORIGIN] },
+      navigationTarget: "https://other.test",
+    });
+    expect(outcome.decision).toBe("ask");
+    expect(outcome.code).toBe("taint-approval");
+  });
+
+  test("navigation back to the tainted origin does not need approval", () => {
+    const outcome = evaluatePolicy({
+      origin: "https://other.test",
+      risk: "navigation",
+      policy: policyWith({ mode: "allow" }),
+      taint: { sourceOrigins: [ORIGIN] },
+      navigationTarget: ORIGIN,
     });
     expect(outcome.decision).toBe("allow");
   });

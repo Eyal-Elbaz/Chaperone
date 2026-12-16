@@ -1,6 +1,8 @@
 import {
   RateLimiter,
   evaluatePolicy,
+  fieldMaskLabel,
+  maxRisk,
   originPolicyFor,
   redactText,
   untrustedBlock,
@@ -63,11 +65,19 @@ async function gate(
   action: string,
   targetLabel: string,
   reason: string,
+  navigationTarget?: string,
 ): Promise<{ meta: ToolMeta } | { error: { code: string; message: string } }> {
   const policy = await deps.policy();
   const grants = await loadGrants();
   const taint = await loadTaint();
-  const outcome = evaluatePolicy({ origin, risk, policy, grants, taint: { sourceOrigins: taint } });
+  const outcome = evaluatePolicy({
+    origin,
+    risk,
+    policy,
+    grants,
+    taint: { sourceOrigins: taint },
+    navigationTarget,
+  });
   if (outcome.decision === "allow") {
     return { meta: { origin, risk: outcome.risk, decision: "allow", approver: "policy" } };
   }
@@ -106,6 +116,37 @@ function checkRate(deps: ExecutorDeps, tool: string, policy: PolicyConfig): void
   const result = deps.limiter.check(tool, rule.max, rule.windowMs);
   if (!result.allowed) {
     throw new ToolCallError("rate-limited", `Rate limit for ${tool} exceeded; retry in ${Math.ceil(result.retryAfterMs / 1000)}s.`);
+  }
+}
+
+async function describeRef(
+  deps: ExecutorDeps,
+  tabId: number,
+  ref: string,
+  policy: PolicyConfig,
+): Promise<Extract<ContentResponse, { op: "describe" }>> {
+  const described = await deps.sendToTab(tabId, { op: "describe", ref, patterns: policy.patterns });
+  if (!described.ok || described.op !== "describe") {
+    throw new ToolCallError("ref-invalid", !described.ok ? described.error : "unexpected response");
+  }
+  return described;
+}
+
+async function assertRiskUnchanged(
+  deps: ExecutorDeps,
+  tabId: number,
+  ref: string,
+  approvedRisk: RiskClass,
+  policy: PolicyConfig,
+): Promise<void> {
+  const current = await describeRef(deps, tabId, ref, policy);
+  const currentRisk = maxRisk(current.entry.risk, "read");
+  const order: RiskClass[] = ["read", "interact", "write", "navigation", "commit"];
+  if (order.indexOf(currentRisk) > order.indexOf(approvedRisk)) {
+    throw new ToolCallError(
+      "target-changed",
+      `The element behind ${ref} changed from ${approvedRisk} to ${currentRisk} while approval was pending; take a fresh snapshot and retry.`,
+    );
   }
 }
 
@@ -175,7 +216,15 @@ async function dispatch(
       }
       const crossOrigin = target.origin !== tab.origin;
       const risk: RiskClass = crossOrigin ? "navigation" : "interact";
-      const gateResult = await gate(deps, tab.origin, risk, `navigate ${tab.tabId}`, target.origin, reason);
+      const gateResult = await gate(
+        deps,
+        tab.origin,
+        risk,
+        `navigate ${tab.tabId}`,
+        target.origin,
+        reason,
+        crossOrigin ? target.origin : undefined,
+      );
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
       const hasPermission = await chrome.permissions.contains({
         origins: [`${target.protocol}//${target.hostname}/*`],
@@ -192,7 +241,12 @@ async function dispatch(
     case "snapshot": {
       checkRate(deps, tool, policy);
       const tab = defaultTab(tabs, args.tab as number | undefined);
-      const response = await deps.sendToTab(tab.tabId, { op: "snapshot", masking, maxChars: policy.snapshotMaxChars });
+      const response = await deps.sendToTab(tab.tabId, {
+        op: "snapshot",
+        masking,
+        maxChars: policy.snapshotMaxChars,
+        patterns: policy.patterns,
+      });
       if (!response.ok || response.op !== "snapshot") {
         throw new ToolCallError("snapshot-failed", !response.ok ? response.error : "unexpected response");
       }
@@ -210,12 +264,12 @@ async function dispatch(
       checkRate(deps, tool, policy);
       const tab = defaultTab(tabs, args.tab as number | undefined);
       const ref = requireString(args, "ref");
-      const described = await deps.sendToTab(tab.tabId, { op: "describe", ref });
-      if (!described.ok || described.op !== "describe") {
-        throw new ToolCallError("ref-invalid", !described.ok ? described.error : "unexpected response");
-      }
+      const described = await describeRef(deps, tab.tabId, ref, policy);
       const gateResult = await gate(deps, tab.origin, described.entry.risk, `click ${ref}`, described.entry.label, reason);
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
+      // The element behind a ref can change while approval is pending; never
+      // act on something riskier than what the user approved.
+      await assertRiskUnchanged(deps, tab.tabId, ref, described.entry.risk, policy);
       const response = await deps.sendToTab(tab.tabId, { op: "click", ref });
       if (!response.ok) throw new ToolCallError("click-failed", response.error);
       return { meta: gateResult.meta, result: { clicked: ref, label: described.entry.label } };
@@ -225,22 +279,22 @@ async function dispatch(
       const tab = defaultTab(tabs, args.tab as number | undefined);
       const ref = requireString(args, "ref");
       const text = requireString(args, "text");
-      const described = await deps.sendToTab(tab.tabId, { op: "describe", ref });
-      if (!described.ok || described.op !== "describe") {
-        throw new ToolCallError("ref-invalid", !described.ok ? described.error : "unexpected response");
-      }
-      const gateResult = await gate(deps, tab.origin, described.entry.risk, `type into ${ref}`, described.entry.label, reason);
+      const submit = args.submit === true;
+      const described = await describeRef(deps, tab.tabId, ref, policy);
+      const risk: RiskClass = submit ? maxRisk(described.entry.risk, "commit") : described.entry.risk;
+      const gateResult = await gate(deps, tab.origin, risk, `type into ${ref}`, described.entry.label, reason);
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
-      const response = await deps.sendToTab(tab.tabId, {
-        op: "type",
-        ref,
-        text,
-        submit: args.submit === true,
-      });
+      await assertRiskUnchanged(deps, tab.tabId, ref, risk, policy);
+      const response = await deps.sendToTab(tab.tabId, { op: "type", ref, text, submit });
       if (!response.ok) throw new ToolCallError("type-failed", response.error);
+      const mask = fieldMaskLabel({
+        inputType: described.signals.inputType,
+        autocomplete: described.signals.autocomplete,
+        name: described.entry.name,
+      });
       return {
         meta: gateResult.meta,
-        result: { typed: redactText(text, masking), ref, label: described.entry.label },
+        result: { typed: mask ? `[masked:${mask}]` : redactText(text, masking), ref, label: described.entry.label },
       };
     }
     case "press_key": {

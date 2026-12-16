@@ -119,6 +119,10 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
   const hrefOrigin = signals.href ? crossOriginHref(signals.href, currentOrigin) : undefined;
 
   if (isSubmitControl(signals) && signals.form) {
+    if (commitPattern) {
+      reasons.push("submit control with a commit-like label");
+      return { risk: "commit", reasons };
+    }
     if (signals.form.hasSensitiveInputs) {
       reasons.push("submit control inside a form with sensitive inputs");
       return { risk: "commit", reasons };

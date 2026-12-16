@@ -61,7 +61,6 @@ async function ensureWs(): Promise<WsClient> {
       broadcastState();
       if (status === "connected") ws?.sendTabs(attachedTabs);
     },
-    onApprovalResponse: (id, approved) => resolveApproval({ id, approved }),
     onToolCall: (requestId, tool, args) => {
       void handleToolCall(requestId, tool, args);
     },
@@ -171,7 +170,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url) {
     const origin = originOf(changeInfo.url);
     if (origin === undefined || origin !== entry.origin) {
-      // Leaving the granted origin ends the attachment.
+      // Leaving the granted origin ends the attachment, unless the new origin
+      // was itself attached (a multi-tab workflow across allowed sites).
+      if (origin !== undefined && attachedTabs.some((tab) => tab.tabId !== tabId && tab.origin === origin)) {
+        entry.url = changeInfo.url;
+        void saveAttachedTabs(attachedTabs);
+        return;
+      }
       void detachTab(tabId);
       return;
     }

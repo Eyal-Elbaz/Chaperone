@@ -14,7 +14,6 @@ export interface ExtensionSettings {
 
 export interface WsHandlers {
   onToolCall: (requestId: string, tool: string, args: Record<string, unknown>) => void;
-  onApprovalResponse: (id: string, approved: boolean) => void;
   onStatus: (status: "connected" | "disconnected" | "auth-failed") => void;
 }
 
@@ -109,9 +108,6 @@ export class WsClient {
         break;
       case "tool-call":
         this.handlers.onToolCall(message.requestId, message.tool, message.args);
-        break;
-      case "approval-response":
-        this.handlers.onApprovalResponse(message.response.id, message.response.approved);
         break;
       case "ping":
         this.send({ type: "pong" });

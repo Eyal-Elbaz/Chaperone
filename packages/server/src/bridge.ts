@@ -131,11 +131,6 @@ export class Bridge extends EventEmitter {
     });
   }
 
-  respondApproval(id: string, approved: boolean, grantMinutes?: number): void {
-    if (!this.socket || !this.authed) return;
-    this.socket.send(JSON.stringify({ type: "approval-response", response: { id, approved, grantMinutes } }));
-  }
-
   private handleConnection(socket: WebSocket, origin: string | undefined): void {
     if (!this.allowedOrigin(origin)) {
       this.logger(`rejected websocket connection from origin ${origin ?? "(none)"}`);
