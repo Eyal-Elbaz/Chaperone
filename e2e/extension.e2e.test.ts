@@ -367,6 +367,59 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  test("popups, window.open and target=_blank are never attached or operable", async () => {
+    const { page, tabId } = await attachFixture("/popups.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "allow", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const tabsBefore = await worker.evaluate(() => chrome.tabs.query({}).then((tabs) => tabs.map((tab) => tab.id)));
+
+      for (const label of ["Open via window.open", "Open via target=_blank", "Open via form target=_blank"]) {
+        const ref = refFor(snap, (entry) => entry.label === label);
+        const outcome = await bridge.callTool("click", { reason: `open ${label}`, ref, tab: tabId });
+        expect(outcome.ok).toBe(true);
+        if (outcome.ok) {
+          expect(JSON.stringify(outcome.data.result)).toContain("popup");
+        }
+      }
+
+      // New tabs appeared...
+      const tabsAfter = await worker.evaluate(() => chrome.tabs.query({}).then((tabs) => tabs.map((tab) => tab.id)));
+      const newTabs = (tabsAfter as number[]).filter((id) => !(tabsBefore as number[]).includes(id));
+      expect(newTabs.length).toBeGreaterThanOrEqual(3);
+
+      // ...but none is attached...
+      const after = (await uiPage.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+      )) as { state: { tabs: Array<{ tabId: number }> } };
+      const attachedIds = after.state.tabs.map((tab) => tab.tabId);
+      for (const id of newTabs) expect(attachedIds).not.toContain(id);
+
+      // ...and operating on one is refused.
+      const refused = await bridge.callTool("snapshot", { reason: "look at the popup", tab: newTabs[0] });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.error.code).toBe("tab-not-attached");
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 30_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

@@ -85,6 +85,10 @@ async function handleToolCall(requestId: string, tool: string, args: Record<stri
     const tabId = typeof args.tab === "number" ? args.tab : attachedTabs[0]?.tabId;
     if (tabId !== undefined) await detachTab(tabId);
   }
+  const actsOnTab = tool === "click" || tool === "press_key";
+  // Popups can chain (each new tab becomes the next one's opener), so the
+  // reliable signal is "a tab that did not exist before this action".
+  const tabsBefore = actsOnTab ? new Set((await chrome.tabs.query({})).map((tab) => tab.id)) : undefined;
   const outcome = await executeTool(
     {
       tabs: () => attachedTabs,
@@ -98,9 +102,39 @@ async function handleToolCall(requestId: string, tool: string, args: Record<stri
     tool,
     args,
   );
-  if (outcome.ok) client.sendToolResult(requestId, true, outcome.data);
-  else client.sendToolResult(requestId, false, outcome.error);
+  if (outcome.ok) {
+    if (actsOnTab && tabsBefore) {
+      // Popup creation is asynchronous; poll briefly instead of guessing timing.
+      const deadline = Date.now() + 1000;
+      let opened = await newTabsSince(tabsBefore);
+      while (opened.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        opened = await newTabsSince(tabsBefore);
+      }
+      if (opened.length > 0) {
+        client.sendToolResult(requestId, true, {
+          ...outcome.data,
+          result: {
+            ...(typeof outcome.data.result === "object" && outcome.data.result !== null
+              ? outcome.data.result
+              : { detail: outcome.data.result }),
+            popupNotice: `${opened.length} new tab(s) were opened by the page and are NOT attached; they cannot be operated. Ask the user to attach one if needed.`,
+            openedTabIds: opened,
+          },
+        });
+        return;
+      }
+    }
+    client.sendToolResult(requestId, true, outcome.data);
+  } else client.sendToolResult(requestId, false, outcome.error);
   broadcastState();
+}
+
+async function newTabsSince(before: Set<number | undefined>): Promise<number[]> {
+  const tabs = await chrome.tabs.query({});
+  return tabs
+    .filter((tab) => tab.id !== undefined && !before.has(tab.id) && !attachedTabs.some((entry) => entry.tabId === tab.id))
+    .map((tab) => tab.id!);
 }
 
 async function sendToTab(tabId: number, request: ContentRequest): Promise<ContentResponse> {

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Popups - Chaperone Fixture Shop</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header><nav aria-label="Main"><a href="/">Home</a></nav><h1>Popups</h1></header>
+    <main>
+      <button id="open-window" type="button">Open via window.open</button>
+      <button id="open-target" type="button">Open via target=_blank</button>
+      <a id="blank-link" href="/thanks.html" target="_blank" rel="noopener">A target=_blank link</a>
+      <button id="open-form" type="button">Open via form target=_blank</button>
+      <form id="blank-form" action="/thanks.html" method="get" target="_blank">
+        <input type="hidden" name="via" value="form" />
+      </form>
+      <p id="popup-status" role="status"></p>
+    </main>
+    <script>
+      document.getElementById("open-window").addEventListener("click", () => {
+        window.open("/thanks.html?via=window.open", "_blank");
+      });
+      document.getElementById("open-target").addEventListener("click", () => {
+        const element = document.createElement("a");
+        element.href = "/thanks.html?via=target";
+        element.target = "_blank";
+        element.rel = "noopener";
+        document.body.append(element);
+        element.click();
+      });
+      document.getElementById("open-form").addEventListener("click", () => {
+        document.getElementById("blank-form").submit();
+      });
+    </script>
+  </body>
+</html>
