@@ -320,6 +320,53 @@ describe("extension E2E", () => {
     await uiPage.evaluate(() => chrome.runtime.sendMessage({ type: "chaperone:detach-all" }));
   });
 
+  test("after reading content, cross-origin navigation is held (exfiltration through the URL)", async () => {
+    const { page, tabId } = await attachFixture("/secrets.html");
+    // Reading the page taints the tab's origin.
+    await snapshot(tabId);
+
+    // Make the destination fully allowed, so the hold can only come from taint.
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[`http://localhost:${PORT}`] = { mode: "allow", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      // The destination is a different origin (localhost vs 127.0.0.1), with a
+      // query string an agent could stuff stolen data into.
+      const call = bridge.callTool("navigate", {
+        reason: "open the same shop page",
+        url: `http://localhost:${PORT}/index.html?data=stolen`,
+        tab: tabId,
+      });
+      const request = await approval;
+      expect(request.risk).toBe("navigation");
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+      // Nothing navigated: the tab is still on the tainted origin.
+      expect(page.url()).toContain("127.0.0.1");
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
