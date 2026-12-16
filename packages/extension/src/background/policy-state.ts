@@ -10,6 +10,7 @@ import {
 const POLICY_KEY = "chaperone:policy";
 const GRANTS_KEY = "chaperone:grants";
 const TAINT_KEY = "chaperone:taint";
+const EPOCH_KEY = "chaperone:epoch";
 
 let cachedPolicy: PolicyConfig | undefined;
 
@@ -43,6 +44,9 @@ export async function loadGrants(): Promise<ApprovalGrant[]> {
 }
 
 export async function addGrant(origin: string, risk: RiskClass, minutes: number): Promise<void> {
+  // Commit actions always ask; a time-limited grant must never pre-approve
+  // them, regardless of which caller asks.
+  if (risk === "commit") return;
   const grants = await loadGrants();
   grants.push(makeGrant(origin, risk, minutes));
   await chrome.storage.session.set({ [GRANTS_KEY]: grants });
@@ -67,4 +71,20 @@ export async function addTaint(origin: string): Promise<void> {
 
 export async function clearTaint(): Promise<void> {
   await chrome.storage.session.remove(TAINT_KEY);
+}
+
+/**
+ * Session storage survives service-worker restarts but not browser restarts.
+ * Marking the epoch lets startup tell the two apart: a missing epoch after
+ * attachments were restored means the browser restarted, so taint and grants
+ * are gone and the caller must detach everything rather than continue with a
+ * false sense of safety.
+ */
+export async function checkSessionEpoch(): Promise<"fresh" | "restarted"> {
+  const stored = await chrome.storage.session.get(EPOCH_KEY);
+  if (stored[EPOCH_KEY] === undefined) {
+    await chrome.storage.session.set({ [EPOCH_KEY]: Date.now() });
+    return "restarted";
+  }
+  return "fresh";
 }

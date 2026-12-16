@@ -99,7 +99,7 @@ describe("evaluatePolicy", () => {
     expect(outcome.decision).toBe("ask");
   });
 
-  test("a commit grant allows commit when allowCommit is false", () => {
+  test("a commit grant never pre-approves commit", () => {
     const now = Date.now();
     const outcome = evaluatePolicy({
       origin: ORIGIN,
@@ -108,7 +108,7 @@ describe("evaluatePolicy", () => {
       grants: [makeGrant(ORIGIN, "commit", 5, now)],
       now,
     });
-    expect(outcome.decision).toBe("allow");
+    expect(outcome.decision).toBe("ask");
   });
 
   test("navigation is judged against the destination origin", () => {

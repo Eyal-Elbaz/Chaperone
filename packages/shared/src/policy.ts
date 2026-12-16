@@ -33,7 +33,7 @@ export function originPolicyFor(policy: PolicyConfig, origin: string): OriginPol
 }
 
 function activeGrant(grants: ApprovalGrant[] | undefined, origin: string, risk: RiskClass, now: number): ApprovalGrant | undefined {
-  if (!grants) return undefined;
+  if (!grants || risk === "commit") return undefined;
   return grants.find((grant) => grant.origin === origin && grant.risk === risk && grant.expiresAt > now);
 }
 

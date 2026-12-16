@@ -305,6 +305,21 @@ describe("extension E2E", () => {
     await page.close();
   });
 
+  test("attachments survive the extension UI being reloaded (fresh JS context)", async () => {
+    await attachFixture("/index.html");
+    const before = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { tabs: unknown[] } };
+    expect(before.state.tabs.length).toBeGreaterThan(0);
+    await uiPage.reload();
+    // A reloaded page is a new context; the state comes only from storage.
+    const after = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { tabs: unknown[] } };
+    expect(after.state.tabs.length).toBe(before.state.tabs.length);
+    await uiPage.evaluate(() => chrome.runtime.sendMessage({ type: "chaperone:detach-all" }));
+  });
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

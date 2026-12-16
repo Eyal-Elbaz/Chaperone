@@ -8,6 +8,7 @@ import { cancelAllApprovals, resolveApproval, setApprovalForwarder } from "./app
 import { executeTool } from "./executor";
 import {
   addGrant,
+  checkSessionEpoch,
   clearGrants,
   clearTaint,
   loadPolicy,
@@ -311,6 +312,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 void (async () => {
   attachedTabs = await loadAttachedTabs();
+  // Taint and grants live in session storage, which a browser restart clears.
+  // If the epoch is gone, the safety state attached to these tabs is gone too,
+  // so the attachments are dropped rather than resumed without it.
+  const epoch = await checkSessionEpoch();
+  if (epoch === "restarted" && attachedTabs.length > 0) {
+    attachedTabs = [];
+    await saveAttachedTabs(attachedTabs);
+  }
   await ensureWs();
   setInterval(() => void idleCheck(), 30_000);
 })();
