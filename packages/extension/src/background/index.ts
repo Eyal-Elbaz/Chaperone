@@ -29,6 +29,9 @@ const SETTINGS_KEY = "chaperone:settings";
 const DEFAULT_SERVER_URL = "ws://127.0.0.1:47100";
 
 const limiter = new RateLimiter();
+// Links seen in each tab's last snapshot, so navigate can distinguish a
+// typed URL from one the agent actually saw on the page.
+const snapshotLinks = new Map<number, Set<string>>();
 let attachedTabs: AttachedTab[] = [];
 // Starts at zero so a restarted worker re-evaluates idle time from the
 // persisted attachment timestamps instead of resetting the clock to now.
@@ -87,6 +90,8 @@ async function handleToolCall(requestId: string, tool: string, args: Record<stri
       masking: async () => (await loadPolicy()).masking,
       sendToTab,
       limiter,
+      recordLinks: (tabId, urls) => snapshotLinks.set(tabId, new Set(urls)),
+      knownLink: (tabId, url) => snapshotLinks.get(tabId)?.has(url) ?? false,
     },
     tool,
     args,
@@ -134,6 +139,7 @@ async function injectContent(tabId: number): Promise<void> {
 
 async function detachTab(tabId: number): Promise<void> {
   attachedTabs = attachedTabs.filter((entry) => entry.tabId !== tabId);
+  snapshotLinks.delete(tabId);
   await saveAttachedTabs(attachedTabs);
   broadcastState();
   ws?.sendTabs(attachedTabs);

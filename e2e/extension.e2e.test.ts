@@ -248,6 +248,50 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  test("modifier keys, Enter in a form, and unseen navigation are held", async () => {
+    const { page, tabId } = await attachFixture("/injected.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    const expectHeld = async (tool: string, args: Record<string, unknown>, risk: string): Promise<void> => {
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool(tool, args);
+      const request = await approval;
+      expect(request.risk).toBe(risk as never);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+    };
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      await expectHeld("press_key", { reason: "save the page", key: "Meta+s", tab: tabId }, "commit");
+      await expectHeld("press_key", { reason: "quick submit", key: "Control+Enter", tab: tabId }, "commit");
+      // Enter while focused in the contact form is a submit, so commit-class.
+      await page.locator("#message").focus();
+      await expectHeld("press_key", { reason: "submit the message", key: "Enter", tab: tabId }, "commit");
+      // A same-origin URL that was never a link in a snapshot is still held.
+      await expectHeld("navigate", { reason: "open the account page", url: `${BASE}/account.html`, tab: tabId }, "navigation");
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 30_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

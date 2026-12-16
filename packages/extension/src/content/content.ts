@@ -33,6 +33,7 @@ export type ContentRequest =
   | { op: "click"; ref: string; expected?: RefFingerprint }
   | { op: "type"; ref: string; text: string; submit?: boolean; expected?: RefFingerprint }
   | { op: "press_key"; key: string }
+  | { op: "describe_focused"; patterns: PatternLists }
   | { op: "scroll"; deltaY: number }
   | { op: "wait_for"; ref?: string; text?: string; timeoutMs: number };
 
@@ -46,6 +47,7 @@ export type ContentResponse =
       truncated: boolean;
     }
   | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry; fingerprint: RefFingerprint }
+  | { ok: true; op: "focused"; signals: ElementSignals; label: string }
   | { ok: true; op: "action"; detail: string }
   | { ok: true; op: "ping"; href: string }
   | { ok: false; error: string };
@@ -175,6 +177,17 @@ export function handleRequest(request: ContentRequest): ContentResponse {
       case "press_key": {
         pressKey(request.key);
         return { ok: true, op: "action", detail: `pressed ${request.key}` };
+      }
+      case "describe_focused": {
+        const focused = (document.activeElement as HTMLElement | null) ?? document.body;
+        const name = computeAccessibleName(focused).trim();
+        const signals = elementSignals(focused, name);
+        return {
+          ok: true,
+          op: "focused",
+          signals,
+          label: (name || focused.tagName.toLowerCase()).slice(0, 120),
+        };
       }
       case "scroll": {
         scrollPage(request.deltaY);

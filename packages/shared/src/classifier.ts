@@ -202,19 +202,42 @@ export function maxRisk(a: RiskClass, b: RiskClass): RiskClass {
   return RISK_ORDER[a] >= RISK_ORDER[b] ? a : b;
 }
 
+const MODIFIER = /(ctrl|control|meta|cmd|command|alt|option)\s*\+/i;
+
 export function classifyKey(key: string, context?: ElementSignals): RiskAssessment {
   const normalized = key.toLowerCase();
+  // Browsers act on a key press by what the last token says ("Control+Enter"
+  // is an Enter press) while the modifier changes what it does (new tab,
+  // download, save, ...). Both are treated as commit-class.
+  if (MODIFIER.test(key)) {
+    return { risk: "commit", reasons: [`modifier key combination ${key}`] };
+  }
   if (normalized === "enter" && context?.form) {
     return {
       risk: "commit",
       reasons: ["Enter pressed inside a form may submit it"],
     };
   }
-  if (normalized === "enter" || normalized === "tab" || normalized === "escape") {
+  if (normalized === "enter" || normalized === "tab" || normalized === "escape" || normalized === "shift+tab") {
     return { risk: "interact", reasons: [`navigation key ${key}`] };
   }
   if (normalized.startsWith("arrow") || normalized === "pageup" || normalized === "pagedown" || normalized === "home" || normalized === "end") {
     return { risk: "interact", reasons: [`scrolling key ${key}`] };
   }
   return { risk: "write", reasons: [`typing key ${key}`] };
+}
+
+export interface NavigationInput {
+  crossOrigin: boolean;
+  knownLink: boolean;
+}
+
+export function classifyNavigation({ crossOrigin, knownLink }: NavigationInput): RiskAssessment {
+  if (crossOrigin) {
+    return { risk: "navigation", reasons: ["navigation to a different origin"] };
+  }
+  if (!knownLink) {
+    return { risk: "navigation", reasons: ["agent-typed URL that was not a link in the last snapshot"] };
+  }
+  return { risk: "interact", reasons: ["same-origin navigation to a known link"] };
 }

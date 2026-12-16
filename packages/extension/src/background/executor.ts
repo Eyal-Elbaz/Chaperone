@@ -1,5 +1,7 @@
 import {
   RateLimiter,
+  classifyKey,
+  classifyNavigation,
   evaluatePolicy,
   fieldMaskLabel,
   maxRisk,
@@ -35,6 +37,10 @@ export interface ExecutorDeps {
   masking: () => Promise<MaskingOptions>;
   sendToTab: (tabId: number, request: ContentRequest) => Promise<ContentResponse>;
   limiter: RateLimiter;
+  /** Records the links seen in a snapshot so later navigation can tell a typed URL from a known link. */
+  recordLinks: (tabId: number, urls: string[]) => void;
+  /** True when the URL appeared as a link in the tab's last snapshot. */
+  knownLink: (tabId: number, url: string) => boolean;
 }
 
 export type ExecutorOutcome =
@@ -247,7 +253,8 @@ async function dispatch(
         throw new ToolCallError("invalid-args", "Only http(s) URLs can be navigated.");
       }
       const crossOrigin = target.origin !== tab.origin;
-      const risk: RiskClass = crossOrigin ? "navigation" : "interact";
+      const knownLink = deps.knownLink(tab.tabId, target.toString());
+      const risk: RiskClass = classifyNavigation({ crossOrigin, knownLink }).risk;
       const gateResult = await gate(
         deps,
         tab.origin,
@@ -283,6 +290,12 @@ async function dispatch(
         throw new ToolCallError("snapshot-failed", !response.ok ? response.error : "unexpected response");
       }
       await addTaint(tab.origin);
+      deps.recordLinks(
+        tab.tabId,
+        Object.values(response.entries)
+          .map((entry) => entry.signals.href)
+          .filter((href): href is string => typeof href === "string"),
+      );
       const header = `Tab ${tab.tabId} ${tab.origin}${response.truncated ? " (truncated)" : ""}\n${response.text}`;
       const body = `${untrustedBlock(tab.url, header)}${formatFindings(
         response.findings.map((finding) => ({ kind: "injection" as const, detail: finding })),
@@ -357,8 +370,12 @@ async function dispatch(
       checkRate(deps, tool, policy);
       const tab = defaultTab(tabs, args.tab as number | undefined);
       const key = requireString(args, "key");
-      const risk: RiskClass = key.toLowerCase() === "enter" ? "commit" : "interact";
-      const gateResult = await gate(deps, tab.origin, risk, `press ${key}`, "focused element", reason);
+      // Classify against the focused element so Enter inside a form counts as
+      // a submit, not just a keystroke.
+      const focused = await deps.sendToTab(tab.tabId, { op: "describe_focused", patterns: policy.patterns });
+      const context = focused.ok && focused.op === "focused" ? focused.signals : undefined;
+      const risk: RiskClass = classifyKey(key, context).risk;
+      const gateResult = await gate(deps, tab.origin, risk, `press ${key}`, focused.ok && focused.op === "focused" ? focused.label : "focused element", reason);
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
       const response = await deps.sendToTab(tab.tabId, { op: "press_key", key });
       if (!response.ok) throw new ToolCallError("key-failed", response.error);
