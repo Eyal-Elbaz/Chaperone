@@ -52,8 +52,10 @@ export function evaluatePolicy({
   navigationTarget,
 }: EvaluateInput): PolicyOutcome {
   const originPolicy = originPolicyFor(policy, origin);
+  const targetPolicy = risk === "navigation" && navigationTarget ? originPolicyFor(policy, navigationTarget) : undefined;
   const base = { risk };
 
+  // 1. Block wins over everything, including taint.
   if (originPolicy.mode === "block") {
     return {
       ...base,
@@ -62,17 +64,13 @@ export function evaluatePolicy({
       explanation: `Origin ${origin} is blocked by policy.`,
     };
   }
-
-  if (risk === "navigation" && navigationTarget) {
-    const targetPolicy = originPolicyFor(policy, navigationTarget);
-    if (targetPolicy.mode === "block") {
-      return {
-        ...base,
-        decision: "deny",
-        code: "origin-blocked",
-        explanation: `Origin ${navigationTarget} is blocked by policy.`,
-      };
-    }
+  if (targetPolicy?.mode === "block") {
+    return {
+      ...base,
+      decision: "deny",
+      code: "origin-blocked",
+      explanation: `Origin ${navigationTarget} is blocked by policy.`,
+    };
   }
 
   if (risk === "read") {
@@ -81,6 +79,18 @@ export function evaluatePolicy({
       decision: "allow",
       code: "read-allow",
       explanation: `Read-only actions are allowed on ${originPolicy.mode === "read-only" ? "read-only" : originPolicy.mode} origins.`,
+    };
+  }
+
+  // 2. A read-only origin denies actions before taint can turn them into an
+  //    approval request. Navigation is handled separately: it is not an
+  //    action performed on this origin.
+  if (originPolicy.mode === "read-only" && risk !== "navigation") {
+    return {
+      ...base,
+      decision: "deny",
+      code: "read-only",
+      explanation: `Origin ${origin} is read-only by policy.`,
     };
   }
 
@@ -94,31 +104,7 @@ export function evaluatePolicy({
     ? ` Content from ${taintedSources.join(", ")} was read in this session, so this action is treated as higher risk.`
     : "";
 
-  if (risk === "navigation") {
-    if (tainted) {
-      return {
-        ...base,
-        decision: "ask",
-        code: "taint-approval",
-        explanation: `Cross-origin taint: approval required before navigating to ${relevantOrigin}.${taintSuffix}`,
-      };
-    }
-    if (originPolicy.mode === "allow" || originPolicy.mode === "read-only") {
-      return {
-        ...base,
-        decision: "allow",
-        code: "navigation-allow",
-        explanation: `Navigation to ${origin} is permitted (mode: ${originPolicy.mode}).`,
-      };
-    }
-    return {
-      ...base,
-      decision: "ask",
-      code: "navigation-approval",
-      explanation: `Navigation needs approval on ${origin} (mode: ${originPolicy.mode}).`,
-    };
-  }
-
+  // 3. Taint.
   if (tainted) {
     return {
       ...base,
@@ -128,12 +114,39 @@ export function evaluatePolicy({
     };
   }
 
-  if (originPolicy.mode === "read-only") {
+  if (risk === "navigation") {
+    if (targetPolicy) {
+      // Cross-origin navigation: the destination's policy governs.
+      if (targetPolicy.mode === "allow" || targetPolicy.mode === "read-only") {
+        return {
+          ...base,
+          decision: "allow",
+          code: "navigation-allow",
+          explanation: `Navigation to ${relevantOrigin} is permitted (mode: ${targetPolicy.mode}).`,
+        };
+      }
+      return {
+        ...base,
+        decision: "ask",
+        code: "navigation-approval",
+        explanation: `Navigation to ${relevantOrigin} needs approval (mode: ${targetPolicy.mode}).`,
+      };
+    }
+    // Same-origin navigation is an agent-typed URL, not a link the agent saw:
+    // in read-only or ask mode it needs approval rather than being allowed.
+    if (originPolicy.mode === "allow") {
+      return {
+        ...base,
+        decision: "allow",
+        code: "navigation-allow",
+        explanation: `Navigation to ${origin} is permitted (mode: allow).`,
+      };
+    }
     return {
       ...base,
-      decision: "deny",
-      code: "read-only",
-      explanation: `Origin ${origin} is read-only by policy.`,
+      decision: "ask",
+      code: "navigation-approval",
+      explanation: `Same-origin navigation to ${origin} needs approval (mode: ${originPolicy.mode}).`,
     };
   }
 

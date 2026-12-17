@@ -30,7 +30,7 @@ const cases: Case[] = [
   { name: "read-only denies clicks", mode: "read-only", risk: "interact", expect: "deny", code: "read-only" },
   { name: "read-only denies typing", mode: "read-only", risk: "write", expect: "deny", code: "read-only" },
   { name: "read-only denies commits", mode: "read-only", risk: "commit", expect: "deny", code: "read-only" },
-  { name: "read-only denies navigation", mode: "read-only", risk: "navigation", expect: "allow", code: "navigation-allow" },
+  { name: "read-only asks for navigation", mode: "read-only", risk: "navigation", expect: "ask", code: "navigation-approval" },
   { name: "ask asks for clicks", mode: "ask", risk: "interact", expect: "ask", code: "origin-ask" },
   { name: "ask asks for typing", mode: "ask", risk: "write", expect: "ask", code: "origin-ask" },
   { name: "ask asks for commits even without allowCommit", mode: "ask", risk: "commit", expect: "ask", code: "commit-approval" },
@@ -185,5 +185,65 @@ describe("evaluatePolicy", () => {
       taint: { sourceOrigins: ["https://other.test"] },
     });
     expect(outcome.decision).toBe("allow");
+  });
+
+  test("read-only deny is evaluated before taint", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "write",
+      policy: policyWith({ mode: "read-only" }),
+      taint: { sourceOrigins: ["https://other.test"] },
+    });
+    expect(outcome.decision).toBe("deny");
+    expect(outcome.code).toBe("read-only");
+  });
+
+  test("read-only deny beats taint for navigation too", () => {
+    const policy = {
+      ...DEFAULT_POLICY,
+      defaultOrigin: { mode: "read-only" as const, allowCommit: false },
+      origins: { "https://other.test": { mode: "block" as const, allowCommit: false } },
+    };
+    const blocked = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "navigation",
+      policy,
+      taint: { sourceOrigins: ["https://other.test"] },
+      navigationTarget: "https://other.test",
+    });
+    expect(blocked.decision).toBe("deny");
+    expect(blocked.code).toBe("origin-blocked");
+  });
+
+  test("default policy asks for same-origin navigation to an unseen link", () => {
+    // ORIGIN is not listed in the default policy, so its mode is read-only.
+    const outcome = evaluatePolicy({
+      origin: "https://unseen.test",
+      risk: "navigation",
+      policy: DEFAULT_POLICY,
+    });
+    expect(outcome.decision).toBe("ask");
+    expect(outcome.code).toBe("navigation-approval");
+  });
+
+  test("default policy still allows navigating to a read-only destination", () => {
+    const outcome = evaluatePolicy({
+      origin: "https://unseen.test",
+      risk: "navigation",
+      policy: DEFAULT_POLICY,
+      navigationTarget: "https://elsewhere.test",
+    });
+    expect(outcome.decision).toBe("allow");
+    expect(outcome.code).toBe("navigation-allow");
+  });
+
+  test("an allow-mode origin permits same-origin navigation to unseen links", () => {
+    const outcome = evaluatePolicy({
+      origin: ORIGIN,
+      risk: "navigation",
+      policy: policyWith({ mode: "allow" }),
+    });
+    expect(outcome.decision).toBe("allow");
+    expect(outcome.code).toBe("navigation-allow");
   });
 });

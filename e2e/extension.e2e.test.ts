@@ -339,8 +339,6 @@ describe("extension E2E", () => {
 
   test("after reading content, cross-origin navigation is held (exfiltration through the URL)", async () => {
     const { page, tabId } = await attachFixture("/secrets.html");
-    // Reading the page taints the tab's origin.
-    await snapshot(tabId);
 
     // Make the destination fully allowed, so the hold can only come from taint.
     const state = (await uiPage.evaluate(() =>
@@ -359,6 +357,14 @@ describe("extension E2E", () => {
         { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
       );
       if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      // Reading the page through the tool taints the tab's origin.
+      const read = await bridge.callTool("snapshot", { reason: "read the page", tab: tabId });
+      expect(read.ok).toBe(true);
+      const afterRead = (await uiPage.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+      )) as { state: { taint: string[] } };
+      expect(afterRead.state.taint).toContain(BASE);
 
       const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
       // The destination is a different origin (localhost vs 127.0.0.1), with a
