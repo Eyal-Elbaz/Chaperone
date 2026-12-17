@@ -82,6 +82,15 @@ function refFor(snap: SnapshotResponse, predicate: (entry: NonNullable<SnapshotR
   return match.ref;
 }
 
+async function waitForCondition(predicate: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("timed out waiting for condition");
+}
+
 describe("extension E2E", () => {
   test("background worker is running with an extension id", () => {
     expect(launched.extensionId).toMatch(/^[a-p]{32}$/);
@@ -745,6 +754,127 @@ describe("extension E2E", () => {
         { id: secondRequest.id, approved: false },
       );
       await secondCall;
+    } finally {
+      await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
+  test("related interact approvals are grouped and can be approved as a batch", async () => {
+    const { page, tabId } = await attachFixture("/spoofed.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const originalPolicy = structuredClone(state.state.policy);
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const detailsRef = refFor(snap, (entry) => entry.label === "Show details");
+      const bidiRef = refFor(snap, (entry) => entry.name.includes("\u202E"));
+
+      const received: ApprovalRequest[] = [];
+      bridge.on("approvalRequest", (request: ApprovalRequest) => received.push(request));
+
+      const first = bridge.callTool("click", { reason: "show details", ref: detailsRef, tab: tabId });
+      const second = bridge.callTool("click", { reason: "click the other button", ref: bidiRef, tab: tabId });
+      await waitForCondition(() => received.length === 2);
+      await waitForCondition(() => uiPage.evaluate(() => document.querySelector(".approval-group-header") !== null));
+
+      const header = await uiPage.evaluate(() => document.querySelector(".approval-group-header")?.textContent ?? "");
+      expect(header).toContain(`2 × interact on ${BASE}`);
+
+      const clicked = await uiPage.evaluate(() => {
+        const headerElement = document.querySelector(".approval-group-header");
+        if (!headerElement) return false;
+        const button = Array.from(headerElement.querySelectorAll("button")).find((candidate) =>
+          candidate.textContent?.includes("Approve all"),
+        );
+        if (!button) return false;
+        (button as HTMLButtonElement).click();
+        return true;
+      });
+      expect(clicked).toBe(true);
+
+      const [outcomeA, outcomeB] = await Promise.all([first, second]);
+      expect(outcomeA.ok).toBe(true);
+      expect(outcomeB.ok).toBe(true);
+    } finally {
+      await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
+  test("commit approvals are grouped but never offer a batch approve", async () => {
+    const { page, tabId } = await attachFixture("/account.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const originalPolicy = structuredClone(state.state.policy);
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const saveRef = refFor(snap, (entry) => entry.label === "Save changes");
+      const deleteRef = refFor(snap, (entry) => entry.label === "Delete account");
+
+      const received: ApprovalRequest[] = [];
+      bridge.on("approvalRequest", (request: ApprovalRequest) => received.push(request));
+
+      const first = bridge.callTool("click", { reason: "save changes", ref: saveRef, tab: tabId });
+      const second = bridge.callTool("click", { reason: "delete the account", ref: deleteRef, tab: tabId });
+      await waitForCondition(() => received.length === 2);
+      await waitForCondition(() => uiPage.evaluate(() => document.querySelector(".approval-group-header") !== null));
+
+      const headerText = await uiPage.evaluate(() => document.querySelector(".approval-group-header")?.textContent ?? "");
+      expect(headerText).toContain(`2 × commit on ${BASE}`);
+      const buttonLabels = await uiPage.evaluate(() =>
+        Array.from(document.querySelectorAll(".approval-group-header button")).map((button) => button.textContent ?? ""),
+      );
+      expect(buttonLabels.some((label) => label.includes("Approve all"))).toBe(false);
+      expect(buttonLabels.some((label) => label.includes("Deny all"))).toBe(true);
+
+      const clicked = await uiPage.evaluate(() => {
+        const headerElement = document.querySelector(".approval-group-header");
+        if (!headerElement) return false;
+        const button = Array.from(headerElement.querySelectorAll("button")).find((candidate) =>
+          candidate.textContent?.includes("Deny all"),
+        );
+        if (!button) return false;
+        (button as HTMLButtonElement).click();
+        return true;
+      });
+      expect(clicked).toBe(true);
+
+      const [outcomeA, outcomeB] = await Promise.all([first, second]);
+      expect(outcomeA.ok).toBe(false);
+      expect(outcomeB.ok).toBe(false);
+      if (!outcomeA.ok) expect(outcomeA.error.code).toBe("approval-denied");
+      if (!outcomeB.ok) expect(outcomeB.error.code).toBe("approval-denied");
     } finally {
       await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
       await bridge.stop();

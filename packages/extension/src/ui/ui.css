@@ -224,6 +224,26 @@ main {
   border-left: 3px solid var(--warn);
 }
 
+.approval-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.approval-group-header .actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .approval-card .head {
   display: flex;
   justify-content: space-between;
