@@ -15,6 +15,7 @@ import {
   clickElement,
   elementSignals,
   findText,
+  fingerprintElement,
   fingerprintRef,
   pressKey,
   resolveRef,
@@ -32,7 +33,7 @@ export type ContentRequest =
   | { op: "describe"; ref: string; patterns: PatternLists }
   | { op: "click"; ref: string; expected?: RefFingerprint }
   | { op: "type"; ref: string; text: string; submit?: boolean; expected?: RefFingerprint }
-  | { op: "press_key"; key: string }
+  | { op: "press_key"; key: string; expected?: RefFingerprint }
   | { op: "describe_focused"; patterns: PatternLists }
   | { op: "scroll"; deltaY: number }
   | { op: "wait_for"; ref?: string; text?: string; timeoutMs: number };
@@ -47,7 +48,7 @@ export type ContentResponse =
       truncated: boolean;
     }
   | { ok: true; op: "describe"; signals: ElementSignals; entry: RefEntry; fingerprint: RefFingerprint }
-  | { ok: true; op: "focused"; signals: ElementSignals; label: string }
+  | { ok: true; op: "focused"; signals: ElementSignals; label: string; fingerprint: RefFingerprint }
   | { ok: true; op: "action"; detail: string }
   | { ok: true; op: "ping"; href: string }
   | { ok: false; error: string };
@@ -103,12 +104,24 @@ function hiddenTextFindings(patterns: PatternLists): string[] {
   return findings;
 }
 
+export function fingerprintOf(element: HTMLElement, ref: string): RefFingerprint {
+  const base = fingerprintElement(element, ref);
+  return { ...base, name: computeAccessibleName(element).trim() || base.name };
+}
+
 export function fingerprintFor(ref: string): RefFingerprint | undefined {
-  const base = fingerprintRef(ref);
-  if (!base) return undefined;
   const element = resolveRef(ref);
   if (!element) return undefined;
-  return { ...base, name: computeAccessibleName(element).trim() || base.name };
+  return fingerprintOf(element, ref);
+}
+
+function compareFingerprint(current: RefFingerprint, expected: RefFingerprint): string[] {
+  const changed: string[] = [];
+  if (current.nodeId !== expected.nodeId) changed.push("node identity");
+  if (current.role !== expected.role) changed.push(`role ${expected.role} -> ${current.role}`);
+  if (current.name !== expected.name) changed.push(`name "${expected.name}" -> "${current.name}"`);
+  if (current.formAction !== expected.formAction) changed.push(`form target ${expected.formAction} -> ${current.formAction}`);
+  return changed;
 }
 
 // Runs synchronously in the same call that performs the action, so a page
@@ -117,13 +130,17 @@ function assertExpected(ref: string, expected?: RefFingerprint): void {
   if (!expected) return;
   const current = fingerprintFor(ref);
   if (!current) throw new Error(`ref ${ref} no longer resolves`);
-  const changed: string[] = [];
-  if (current.nodeId !== expected.nodeId) changed.push("node identity");
-  if (current.role !== expected.role) changed.push(`role ${expected.role} -> ${current.role}`);
-  if (current.name !== expected.name) changed.push(`name "${expected.name}" -> "${current.name}"`);
-  if (current.formAction !== expected.formAction) changed.push(`form target ${expected.formAction} -> ${current.formAction}`);
+  const changed = compareFingerprint(current, expected);
   if (changed.length > 0) {
     throw new Error(`target changed since approval (${changed.join(", ")}); take a fresh snapshot and retry`);
+  }
+}
+
+function assertFocusedExpected(element: HTMLElement, expected: RefFingerprint): void {
+  const current = fingerprintOf(element, expected.ref);
+  const changed = compareFingerprint(current, expected);
+  if (changed.length > 0) {
+    throw new Error(`focus changed since approval (${changed.join(", ")}); take a fresh snapshot and retry`);
   }
 }
 
@@ -175,6 +192,8 @@ export function handleRequest(request: ContentRequest): ContentResponse {
         return { ok: true, op: "action", detail: `typed into ${request.ref}` };
       }
       case "press_key": {
+        const focusedElement = (document.activeElement as HTMLElement | null) ?? document.body;
+        if (request.expected) assertFocusedExpected(focusedElement, request.expected);
         pressKey(request.key);
         return { ok: true, op: "action", detail: `pressed ${request.key}` };
       }
@@ -187,6 +206,7 @@ export function handleRequest(request: ContentRequest): ContentResponse {
           op: "focused",
           signals,
           label: (name || focused.tagName.toLowerCase()).slice(0, 120),
+          fingerprint: fingerprintOf(focused, "focused"),
         };
       }
       case "scroll": {

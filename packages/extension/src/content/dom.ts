@@ -277,9 +277,7 @@ export interface RefFingerprint {
   formAction: string;
 }
 
-export function fingerprintRef(ref: string): RefFingerprint | undefined {
-  const element = resolveRef(ref);
-  if (!element) return undefined;
+export function fingerprintElement(element: HTMLElement, ref: string): RefFingerprint {
   const form = element.closest("form");
   return {
     ref,
@@ -290,6 +288,12 @@ export function fingerprintRef(ref: string): RefFingerprint | undefined {
     visibleText: (element.textContent ?? "").trim().slice(0, 200),
     formAction: form?.getAttribute("action") ?? "",
   };
+}
+
+export function fingerprintRef(ref: string): RefFingerprint | undefined {
+  const element = resolveRef(ref);
+  if (!element) return undefined;
+  return fingerprintElement(element, ref);
 }
 
 export function scrollIntoViewSafe(element: Element): void {

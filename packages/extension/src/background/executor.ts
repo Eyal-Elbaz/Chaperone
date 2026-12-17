@@ -388,11 +388,18 @@ async function dispatch(
       // Classify against the focused element so Enter inside a form counts as
       // a submit, not just a keystroke.
       const focused = await deps.sendToTab(tab.tabId, { op: "describe_focused", patterns: policy.patterns });
-      const context = focused.ok && focused.op === "focused" ? focused.signals : undefined;
-      const risk: RiskClass = classifyKey(key, context).risk;
-      const gateResult = await gate(deps, tab.origin, risk, `press ${key}`, focused.ok && focused.op === "focused" ? focused.label : "focused element", reason);
+      if (!focused.ok || focused.op !== "focused") {
+        throw new ToolCallError("focus-unavailable", !focused.ok ? focused.error : "unexpected response");
+      }
+      const risk: RiskClass = classifyKey(key, focused.signals).risk;
+      const gateResult = await gate(deps, tab.origin, risk, `press ${key}`, focused.label, reason);
       if ("error" in gateResult) throw new ToolCallError(gateResult.error.code, gateResult.error.message);
-      const response = await deps.sendToTab(tab.tabId, { op: "press_key", key });
+      // The focused element may change while approval is pending; record its
+      // fingerprint and require the content script to match it at press time.
+      recordApproved(tab.tabId, "focused", focused.fingerprint);
+      const approved = approvedFingerprint(tab.tabId, "focused")!;
+      const response = await deps.sendToTab(tab.tabId, { op: "press_key", key, expected: approved });
+      clearApproved(tab.tabId, "focused");
       if (!response.ok) throw new ToolCallError("key-failed", response.error);
       return { meta: gateResult.meta, result: { key } };
     }
