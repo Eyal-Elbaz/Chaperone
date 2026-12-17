@@ -3,7 +3,7 @@ import {
   DEFAULT_PATTERNS,
   classifyElement,
   fieldMaskLabel,
-  matchesAnyPattern,
+  matchPatternAnyForm,
   redactText,
   type ElementSignals,
   type MaskingOptions,
@@ -95,7 +95,7 @@ function hiddenTextFindings(patterns: PatternLists): string[] {
     if (text.length < 8) continue;
     const visible = element.getBoundingClientRect().width > 0 || element.getBoundingClientRect().height > 0;
     if (!visible) {
-      const injection = matchesAnyPattern(text, patterns.injection);
+      const injection = matchPatternAnyForm(text, patterns.injection);
       if (injection) {
         findings.push(`hidden text with instruction-like phrase "${injection}": "${text.slice(0, 100)}"`);
       }
@@ -166,7 +166,7 @@ export function handleRequest(request: ContentRequest): ContentResponse {
         }
         const findings = hiddenTextFindings(request.patterns);
         for (const line of snapshot.text.split("\n")) {
-          const injection = matchesAnyPattern(line, request.patterns.injection);
+          const injection = matchPatternAnyForm(line, request.patterns.injection);
           if (injection && !line.startsWith("- [hidden]")) {
             findings.push(`visible text with instruction-like phrase "${injection}": "${line.trim().slice(0, 100)}"`);
           }

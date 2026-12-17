@@ -102,8 +102,20 @@ export function untrustedBlock(source: string, content: string): string {
   return `<untrusted_data source="${safeSource}">\n${safeContent}\n</untrusted_data>`;
 }
 
+/**
+ * Finding details come from page text. Angle brackets and newlines are
+ * neutralized so a detail cannot close the findings block, forge another
+ * entry, or inject markup into the surrounding agent-facing text.
+ */
+export function neutralizeFindingDetail(detail: string): string {
+  return detail
+    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/</g, "‹")
+    .replace(/>/g, "›");
+}
+
 export function formatFindings(findings: Finding[]): string {
   if (findings.length === 0) return "";
-  const lines = findings.map((finding) => `- [${finding.kind}] ${finding.detail}`);
+  const lines = findings.map((finding) => `- [${finding.kind}] ${neutralizeFindingDetail(finding.detail)}`);
   return `\n<findings note="heuristic only, not a security boundary">\n${lines.join("\n")}\n</findings>`;
 }

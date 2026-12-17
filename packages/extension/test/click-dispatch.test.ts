@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { clickElement, coveringElement, type HitTester } from "../src/content/dom";
 
 let window: Window;
+let originalGetBoundingClientRect: Element["getBoundingClientRect"];
 
 beforeEach(() => {
   window = new Window({ url: "https://shop.example/" });
@@ -32,10 +33,14 @@ beforeEach(() => {
       toJSON: () => ({}),
       ...rect,
     }) as DOMRect;
+  // happy-dom shares Element across windows, so the stub must be restored to
+  // avoid leaking fake layout into other test files.
+  originalGetBoundingClientRect = window.Element.prototype.getBoundingClientRect;
   (window.Element.prototype as unknown as Record<string, unknown>).getBoundingClientRect = withLayout({});
 });
 
 afterEach(() => {
+  (window.Element.prototype as unknown as Record<string, unknown>).getBoundingClientRect = originalGetBoundingClientRect;
   window.close();
 });
 
