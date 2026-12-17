@@ -80,6 +80,7 @@ function describeRef(
     label: (name || element.textContent?.trim() || signals.role).slice(0, 120),
     risk: assessment.risk,
     signals,
+    reasons: assessment.reasons,
   };
   return { element, entry, signals };
 }

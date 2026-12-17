@@ -53,6 +53,9 @@ function renderApprovals(): void {
       rows.push(["Name", request.context.name || "(none)"]);
       rows.push(["Visible text", request.context.visibleText || "(none)"]);
       if (request.context.formTarget) rows.push(["Form target", request.context.formTarget]);
+      if (request.context.reasons && request.context.reasons.length > 0) {
+        rows.push(["Why", request.context.reasons.join("; ")]);
+      }
     } else {
       rows.push(["Origin", request.origin]);
       rows.push(["Target", request.targetLabel]);

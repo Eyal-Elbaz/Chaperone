@@ -221,6 +221,8 @@ describe("extension E2E", () => {
       expect(request.context?.name).toBe("Delete account");
       expect(request.context?.visibleText).toBe("Cancel");
       expect(request.context?.nameMismatch).toBe(true);
+      // The approval shows why the element was classified commit.
+      expect(request.context?.reasons?.some((entry: string) => entry.includes("commit pattern"))).toBe(true);
       // The agent's reason is carried verbatim and marked untrusted by the UI.
       expect(request.reason).toBe("open the details dialog");
 

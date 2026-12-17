@@ -83,6 +83,8 @@ export interface RefEntry {
   label: string;
   risk: RiskClass;
   signals: ElementSignals;
+  /** Signals that produced the risk classification, shown in approvals. */
+  reasons?: string[];
 }
 
 export interface RefTableData {
@@ -126,6 +128,8 @@ export interface ApprovalContext {
   /** True when the accessible name and the visible text disagree, which can hide a spoofed label. */
   nameMismatch: boolean;
   formTarget?: string;
+  /** Human-readable signals that produced the risk classification. */
+  reasons?: string[];
 }
 
 export interface ApprovalRequest {

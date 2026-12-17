@@ -143,6 +143,7 @@ function approvalContextFor(origin: string, described: Extract<ContentResponse, 
     visibleText,
     nameMismatch: namesMismatch(name, visibleText),
     formTarget: described.fingerprint.formAction || undefined,
+    reasons: described.entry.reasons,
   };
 }
 
