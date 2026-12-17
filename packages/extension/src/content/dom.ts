@@ -239,6 +239,15 @@ export function buildSnapshot(options: SnapshotOptions): SnapshotOutput {
       return;
     }
     if (IGNORED_TAGS.has(element.tagName.toLowerCase())) return;
+    if (element.tagName.toLowerCase() === "iframe") {
+      // Frame contents are a separate document the content script cannot see.
+      // Say so explicitly instead of listing the frame as an empty generic.
+      const label =
+        (element.getAttribute("aria-label") ?? element.getAttribute("title") ?? "").trim().slice(0, 120) || "untitled";
+      lines.push(`${"  ".repeat(depth)}- iframe "${options.maskText(label)}" (contents not visible to Chaperone)`);
+      count += 1;
+      return;
+    }
     if (!isVisible(element)) {
       const text = (element.textContent ?? "").trim();
       if (text.length > 0 && element.children.length === 0) {
