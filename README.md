@@ -97,7 +97,7 @@ flowchart LR
 | [`fixtures/site`](./fixtures/site) | Local demo and E2E test site (checkout, destructive account actions, secret masking, prompt injection). |
 
 Policy enforcement lives in the extension because it sees the real DOM; the server performs a cheap first-pass check.  
-Additional design notes: [Click Dispatch](./docs/CLICK_DISPATCH.md) · [Threat Model](./docs/THREAT_MODEL.md) · [Security](./SECURITY.md)
+Additional design notes: [Click Dispatch](./docs/CLICK_DISPATCH.md) · [Comparison with Playwright MCP / built-in browser agents](./docs/COMPARISON.md) · [Red-team test inventory](./docs/REDTEAM.md) · [Example policy and audit records](./docs/EXAMPLES.md) · [Threat Model](./docs/THREAT_MODEL.md) · [Security](./SECURITY.md)
 
 ---
 

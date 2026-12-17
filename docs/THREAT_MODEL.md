@@ -51,4 +51,6 @@ Chaperone sits between an AI agent and the user's real, logged-in browser. That 
 8. **Local same-user attackers.** Any process running as the user can read the token file and the extension's storage. The Origin check and HMAC stop *other* origins, not same-user code with filesystem access.
 9. **Cross-extension impersonation on the origin check.** By default the bridge accepts any `chrome-extension://` Origin as a first pass; the HMAC is the real gate. Pin `CHAPERONE_EXTENSION_ORIGIN` to your extension's id to tighten it.
 10. **Audit log suffix truncation.** Deleting the newest lines leaves a valid prefix. Copy the log elsewhere if you need a complete history.
-11. **Closed shadow roots and cross-origin iframes** are still invisible to the snapshot even after the open-shadow-root fix.
+11. **Closed shadow roots and cross-origin iframes** are still invisible to the snapshot even after the open-shadow-root fix. Snapshots now name each iframe and state that its contents are not visible.
+12. **Learned commit patterns are global and user-driven.** "Deny & treat as commit" appends the target label to the policy's commit pattern list, which applies on all origins. A label taught on one site can cause `commit` approvals for the same wording elsewhere; the user can edit the pattern list in the policy editor.
+13. **Classification reasons are heuristic.** Approvals show the signals that fired (and a name/text mismatch warning), which helps users judge a request, but the classifier is pattern-based and can still be wrong in both directions.
