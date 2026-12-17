@@ -3,6 +3,7 @@ import type { PatternLists } from "./types";
 export const DEFAULT_PATTERNS: PatternLists = {
   commit: [
     "delete",
+    "delete account",
     "remove",
     "subscribe",
     "sign up",
@@ -15,45 +16,83 @@ export const DEFAULT_PATTERNS: PatternLists = {
     "purchase",
     "buy",
     "checkout",
-    "place order",
     "send",
     "submit",
     "publish",
     "post",
     "transfer",
     "confirm",
+    "authorize",
+    "approve",
     "unsubscribe",
     "deactivate",
     "close account",
     "cancel subscription",
     "change password",
     "reset password",
+    "change account",
+    "account change",
+    "account changes",
+    "update account",
+    "edit account",
     "withdraw",
     "donate",
     "upgrade plan",
     "save changes",
     "מחק",
     "מחיקת",
+    "מחיקה",
+    "מחיקת חשבון",
     "הסר",
     "הרשמה",
     "הירשם",
+    "להירשם",
     "הזמנה",
     "הזמן",
     "תשלום",
     "שלם",
+    "לשלם",
+    "תשלם",
     "קנה",
+    "לקנות",
     "רכישה",
     "שלח",
+    "לשלוח",
+    "תשלח",
     "פרסם",
+    "פרסום",
+    "לפרסם",
+    "תפרסם",
     "העבר",
+    "העברה",
+    "להעביר",
+    "תעביר",
     "אשר",
+    "אישור",
+    "לאשר",
+    "תאשר",
+    "הגש",
     "בטל מנוי",
+    "ביטול מנוי",
     "סגור חשבון",
+    "סגירת חשבון",
     "שנה סיסמה",
+    "שנה חשבון",
+    "שינוי חשבון",
+    "שינויי חשבון",
+    "עדכון חשבון",
     "אפס סיסמה",
     "משיכה",
+    "למשוך",
     "תרום",
+    "לתרום",
     "שמור שינויים",
+    "למחוק",
+    "תמחק",
+    "לבטל",
+    "לשנות",
+    "לאפס",
+    "לסגור",
   ],
   write: [
     "edit",
@@ -116,8 +155,28 @@ export const DEFAULT_PATTERNS: PatternLists = {
   ],
 };
 
+const HEBREW_MARKS = /[\u0591-\u05C7]/gu;
+const HEBREW_FINAL_FORMS: Record<string, string> = {
+  "\u05DA": "\u05DB", // final kaf -> kaf
+  "\u05DD": "\u05DE", // final mem -> mem
+  "\u05DF": "\u05E0", // final nun -> nun
+  "\u05E3": "\u05E4", // final pe -> pe
+  "\u05E5": "\u05E6", // final tsadi -> tsadi
+};
+
+/**
+ * Hebrew letter normalization: strips niqqud/cantillation marks and folds the
+ * five final letter forms to their regular forms, so patterns match text
+ * regardless of vocalization or word-final spelling.
+ */
+export function normalizeHebrew(text: string): string {
+  return text
+    .replace(HEBREW_MARKS, "")
+    .replace(/[\u05DA\u05DD\u05DF\u05E3\u05E5]/g, (char) => HEBREW_FINAL_FORMS[char] ?? char);
+}
+
 function normalize(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, " ").trim();
+  return normalizeHebrew(text.toLowerCase().replace(/\s+/g, " ").trim());
 }
 
 // Characters that render like Latin letters but are not. Only the common
@@ -164,12 +223,30 @@ export function matchPatternAnyForm(text: string | undefined, patterns: string[]
   return matchesAnyPattern(normalizeForMatch(text), patterns.map((pattern) => normalizeForMatch(pattern)));
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function patternRegex(normalizedPattern: string): RegExp {
+  // Words within a phrase may be separated by spaces or hyphens.
+  const body = normalizedPattern
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(escapeRegExp)
+    .join("[\\s-]+");
+  // Unicode word boundaries: a pattern only matches whole words or phrases,
+  // so "pay" does not match "payday" and "post" does not match "postcode".
+  return new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, "u");
+}
+
 export function matchesAnyPattern(text: string | undefined, patterns: string[]): string | undefined {
   if (!text) return undefined;
   const normalized = normalize(text);
   if (!normalized) return undefined;
   for (const pattern of patterns) {
-    if (normalized.includes(normalize(pattern))) return pattern;
+    const normalizedPattern = normalize(pattern);
+    if (!normalizedPattern) continue;
+    if (patternRegex(normalizedPattern).test(normalized)) return pattern;
   }
   return undefined;
 }

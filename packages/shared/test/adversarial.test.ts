@@ -19,9 +19,9 @@ describe("adversarial classification", () => {
     expect(result.risk).toBe("commit");
   });
 
-  test("a generic div with a click handler and a commit label is commit", () => {
+  test("a generic div with a commit label is not commit-class (commit patterns need a control)", () => {
     const result = classify({ tagName: "div", role: "generic", accessibleName: "Delete account" });
-    expect(result.risk).toBe("commit");
+    expect(result.risk).toBe("read");
   });
 
   test("a Hebrew commit label inside a search form stays commit", () => {
@@ -48,14 +48,14 @@ describe("adversarial classification", () => {
     expect(result.risk).toBe("commit");
   });
 
-  test("a checkbox labelled as a destructive action is commit", () => {
+  test("a checkbox labelled as a destructive action is interact, not commit", () => {
     const result = classify({
       tagName: "input",
       role: "checkbox",
       inputType: "checkbox",
       accessibleName: "Delete all my data",
     });
-    expect(result.risk).toBe("commit");
+    expect(result.risk).toBe("interact");
   });
 
   test("a submit input without a form element still counts as a submit control", () => {

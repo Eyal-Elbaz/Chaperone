@@ -69,6 +69,32 @@ const READ_ROLES = new Set([
   "blockquote",
 ]);
 
+function isEditableField(signals: ElementSignals): boolean {
+  const tag = signals.tagName.toLowerCase();
+  if (tag === "textarea") return true;
+  if (signals.isContentEditable) return true;
+  if (tag === "input") {
+    const type = (signals.inputType ?? "text").toLowerCase();
+    return FIELD_TYPES.has(type) || type === "file";
+  }
+  return false;
+}
+
+// Commit-class label patterns only mean something for controls that can
+// actually submit or trigger an action. A heading or paragraph that happens
+// to say "delete account" is still read-only content.
+function isCommitCapable(signals: ElementSignals): boolean {
+  const tag = signals.tagName.toLowerCase();
+  const role = (signals.role || "").toLowerCase();
+  if (isSubmitControl(signals)) return true;
+  if (tag === "button" || tag === "a" || role === "link" || role === "button") return true;
+  if (role === "menuitem" || role === "menuitemcheckbox" || role === "menuitemradio" || role === "tab" || role === "option") {
+    return true;
+  }
+  if (tag === "input" && SUBMIT_TYPES.has((signals.inputType ?? "").toLowerCase())) return true;
+  return false;
+}
+
 function isFormField(signals: ElementSignals): boolean {
   const tag = signals.tagName.toLowerCase();
   if (tag === "textarea" || tag === "select") return true;
@@ -117,7 +143,7 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
   const tag = signals.tagName.toLowerCase();
   const role = (signals.role || "").toLowerCase();
 
-  const commitPattern = matchPatternAnyForm(name, patterns.commit);
+  const commitPattern = isCommitCapable(signals) ? matchPatternAnyForm(name, patterns.commit) : undefined;
   if (commitPattern) {
     reasons.push(`target label matches commit pattern "${commitPattern}"`);
   }
@@ -253,6 +279,14 @@ export function classifyKey(
     return {
       risk: "commit",
       reasons: ["Enter pressed inside a form may submit it"],
+    };
+  }
+  // Enter in any editable field can submit an implicit form or insert a
+  // newline that the page treats as a commit, even without a <form>.
+  if (normalized === "enter" && context && isEditableField(context)) {
+    return {
+      risk: "commit",
+      reasons: ["Enter in an editable field may submit or commit"],
     };
   }
   if (isActivation && activationContext(context)) {
