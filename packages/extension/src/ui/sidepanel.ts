@@ -104,10 +104,10 @@ function renderApprovals(): void {
 
     const actions = document.createElement("div");
     actions.className = "actions";
-    const respond = (approved: boolean, grantMinutes?: number) => {
+    const respond = (approved: boolean, grantMinutes?: number, markAsCommit?: boolean) => {
       void send({
         type: "chaperone:resolve-approval",
-        response: { id: request.id, approved, grantMinutes },
+        response: { id: request.id, approved, grantMinutes, markAsCommit },
       }).then(() => {
         approvals = approvals.filter((entry) => entry.id !== request.id);
         renderApprovals();
@@ -122,6 +122,14 @@ function renderApprovals(): void {
     deny.textContent = "Deny";
     deny.addEventListener("click", () => respond(false));
     actions.append(approve, deny);
+    if (request.risk !== "commit" && request.risk !== "navigation") {
+      const learn = document.createElement("button");
+      learn.className = "secondary";
+      learn.textContent = "Deny & treat as commit";
+      learn.title = "Deny this action and add this target label to the commit patterns";
+      learn.addEventListener("click", () => respond(false, undefined, true));
+      actions.append(learn);
+    }
     if (request.risk !== "commit" && request.risk !== "navigation" && request.grantMinutes > 0) {
       const grant = document.createElement("button");
       grant.className = "secondary";

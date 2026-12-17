@@ -5,6 +5,8 @@ export interface ApprovalDecision {
   grantMinutes?: number;
   /** True when the request expired without the user answering. */
   timedOut?: boolean;
+  /** True when the user asked for the target label to be treated as commit. */
+  markAsCommit?: boolean;
 }
 
 interface PendingApproval {
@@ -43,7 +45,7 @@ export function resolveApproval(response: ApprovalResponse): void {
   clearTimeout(entry.timer);
   pending.delete(response.id);
   notifyPanel();
-  entry.resolve({ approved: response.approved, grantMinutes: response.grantMinutes });
+  entry.resolve({ approved: response.approved, grantMinutes: response.grantMinutes, markAsCommit: response.markAsCommit });
 }
 
 export function pendingApprovals(): ApprovalRequest[] {

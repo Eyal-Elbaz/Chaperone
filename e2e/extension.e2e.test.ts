@@ -700,6 +700,58 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  test("denying with 'treat as commit' teaches the pattern and upgrades the next classification", async () => {
+    const { page, tabId } = await attachFixture("/spoofed.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const originalPolicy = structuredClone(state.state.policy);
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const honestRef = refFor(snap, (entry) => entry.label === "Show details");
+
+      const first = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const firstCall = bridge.callTool("click", { reason: "show details", ref: honestRef, tab: tabId });
+      const firstRequest = await first;
+      expect(firstRequest.risk).toBe("interact");
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: firstRequest.id, approved: false, markAsCommit: true },
+      );
+      const firstOutcome = await firstCall;
+      expect(firstOutcome.ok).toBe(false);
+
+      // The same target is now commit-class because the label became a pattern.
+      const second = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const secondCall = bridge.callTool("click", { reason: "show details again", ref: honestRef, tab: tabId });
+      const secondRequest = await second;
+      expect(secondRequest.risk).toBe("commit");
+      expect(secondRequest.context?.reasons?.some((entry: string) => entry.includes("commit pattern"))).toBe(true);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: secondRequest.id, approved: false },
+      );
+      await secondCall;
+    } finally {
+      await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {

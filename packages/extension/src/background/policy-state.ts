@@ -1,3 +1,4 @@
+import { chromeApi } from "./chrome-api";
 import {
   DEFAULT_POLICY,
   makeGrant,
@@ -31,7 +32,7 @@ let cachedPolicy: PolicyConfig | undefined;
 
 export async function loadPolicy(): Promise<PolicyConfig> {
   if (cachedPolicy) return cachedPolicy;
-  const stored = await chrome.storage.local.get(POLICY_KEY);
+  const stored = await chromeApi().storage.local.get(POLICY_KEY);
   const raw = stored[POLICY_KEY] as unknown;
   if (raw === undefined) {
     cachedPolicy = DEFAULT_POLICY;
@@ -44,15 +45,35 @@ export async function loadPolicy(): Promise<PolicyConfig> {
 
 export async function savePolicy(policy: PolicyConfig): Promise<void> {
   cachedPolicy = policy;
-  await chrome.storage.local.set({ [POLICY_KEY]: policy });
+  await chromeApi().storage.local.set({ [POLICY_KEY]: policy });
 }
 
 export function invalidatePolicyCache(): void {
   cachedPolicy = undefined;
 }
 
+/**
+ * Learns a commit pattern from a user's "this should have been commit" denial:
+ * appends the label to the policy's commit patterns (deduped case-insensitively)
+ * so future classifications of the same label are commit-class.
+ */
+export async function addCommitPattern(label: string): Promise<boolean> {
+  const pattern = label.replace(/\s+/g, " ").trim();
+  if (pattern.length < 2 || pattern.length > 80) return false;
+  const policy = await loadPolicy();
+  const key = pattern.toLowerCase();
+  if (policy.patterns.commit.some((entry) => entry.replace(/\s+/g, " ").trim().toLowerCase() === key)) {
+    return false;
+  }
+  await savePolicy({
+    ...policy,
+    patterns: { ...policy.patterns, commit: [...policy.patterns.commit, pattern] },
+  });
+  return true;
+}
+
 export async function loadGrants(): Promise<ApprovalGrant[]> {
-  const stored = await chrome.storage.session.get(GRANTS_KEY);
+  const stored = await chromeApi().storage.session.get(GRANTS_KEY);
   const grants = (stored[GRANTS_KEY] as ApprovalGrant[] | undefined) ?? [];
   const now = Date.now();
   return grants.filter((grant) => grant.expiresAt > now);
@@ -65,18 +86,18 @@ export function addGrant(origin: string, risk: RiskClass, minutes: number): Prom
   return serializeWrite(async () => {
     const grants = await loadGrants();
     grants.push(makeGrant(origin, risk, minutes));
-    await chrome.storage.session.set({ [GRANTS_KEY]: grants });
+    await chromeApi().storage.session.set({ [GRANTS_KEY]: grants });
   });
 }
 
 export function clearGrants(): Promise<void> {
   return serializeWrite(async () => {
-    await chrome.storage.session.remove(GRANTS_KEY);
+    await chromeApi().storage.session.remove(GRANTS_KEY);
   });
 }
 
 export async function loadTaint(): Promise<string[]> {
-  const stored = await chrome.storage.session.get(TAINT_KEY);
+  const stored = await chromeApi().storage.session.get(TAINT_KEY);
   return (stored[TAINT_KEY] as string[] | undefined) ?? [];
 }
 
@@ -85,14 +106,14 @@ export function addTaint(origin: string): Promise<void> {
     const taint = await loadTaint();
     if (!taint.includes(origin)) {
       taint.push(origin);
-      await chrome.storage.session.set({ [TAINT_KEY]: taint });
+      await chromeApi().storage.session.set({ [TAINT_KEY]: taint });
     }
   });
 }
 
 export function clearTaint(): Promise<void> {
   return serializeWrite(async () => {
-    await chrome.storage.session.remove(TAINT_KEY);
+    await chromeApi().storage.session.remove(TAINT_KEY);
   });
 }
 
@@ -104,9 +125,9 @@ export function clearTaint(): Promise<void> {
  * false sense of safety.
  */
 export async function checkSessionEpoch(): Promise<"fresh" | "restarted"> {
-  const stored = await chrome.storage.session.get(EPOCH_KEY);
+  const stored = await chromeApi().storage.session.get(EPOCH_KEY);
   if (stored[EPOCH_KEY] === undefined) {
-    await chrome.storage.session.set({ [EPOCH_KEY]: Date.now() });
+    await chromeApi().storage.session.set({ [EPOCH_KEY]: Date.now() });
     return "restarted";
   }
   return "fresh";

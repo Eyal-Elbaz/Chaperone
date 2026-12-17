@@ -1,3 +1,4 @@
+import { chromeApi } from "./chrome-api";
 import {
   computeChallengeResponse,
   PROTOCOL_VERSION,
@@ -22,6 +23,10 @@ export interface WsHandlers {
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10_000, 15_000];
 
+function websocketImpl(): typeof WebSocket {
+  return (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket;
+}
+
 export class WsClient {
   private socket?: WebSocket;
   private reconnectAttempt = 0;
@@ -41,7 +46,7 @@ export class WsClient {
 
   connect(): void {
     this.stopped = false;
-    if (this.socket && this.socket.readyState <= WebSocket.OPEN) return;
+    if (this.socket && this.socket.readyState <= websocketImpl().OPEN) return;
     if (!this.settings.authToken) {
       this.handlers.onStatus("auth-failed");
       return;
@@ -53,11 +58,11 @@ export class WsClient {
     }
     this.authenticated = false;
     this.clientNonce = undefined;
-    const socket = new WebSocket(this.settings.serverUrl);
+    const socket = new (websocketImpl())(this.settings.serverUrl);
     this.socket = socket;
     socket.onopen = () => {
       this.reconnectAttempt = 0;
-      this.send({ type: "hello", protocol: PROTOCOL_VERSION, role: "extension", version: chrome.runtime.getManifest().version });
+      this.send({ type: "hello", protocol: PROTOCOL_VERSION, role: "extension", version: chromeApi().runtime.getManifest().version });
     };
     socket.onmessage = (event) => {
       this.messageQueue = this.messageQueue.then(() => this.handleMessage(event.data as string)).catch(() => {});
@@ -83,7 +88,7 @@ export class WsClient {
   }
 
   get isOpen(): boolean {
-    return this.socket?.readyState === WebSocket.OPEN;
+    return this.socket?.readyState === websocketImpl().OPEN;
   }
 
   sendTabs(tabs: AttachedTabInfo[]): void {
@@ -100,7 +105,7 @@ export class WsClient {
   }
 
   private send(message: ClientToServerMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
+    if (this.socket?.readyState === websocketImpl().OPEN) {
       this.socket.send(JSON.stringify(message));
     }
   }

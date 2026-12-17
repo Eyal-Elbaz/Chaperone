@@ -1,58 +1,101 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { computeServerProof, randomNonce } from "@chaperone/shared";
 import { WsClient } from "../src/background/ws-client";
+import { acquireChrome } from "./support/chrome-lock";
 
-beforeEach(() => {
-  (globalThis as Record<string, unknown>).chrome = {
+const RealWebSocket = globalThis.WebSocket;
+
+let releaseChrome: (() => void) | undefined;
+
+beforeEach(async () => {
+  releaseChrome = await acquireChrome({
     runtime: { getManifest: () => ({ version: "0.1.0-test" }) },
-  };
+  });
 });
 
 afterEach(() => {
-  delete (globalThis as Record<string, unknown>).chrome;
+  releaseChrome?.();
+  releaseChrome = undefined;
+  (globalThis as Record<string, unknown>).WebSocket = RealWebSocket;
 });
 
 type Mode = "valid" | "invalid-proof" | "no-proof" | "no-auth-ok";
 
-function startFakeServer(token: string, mode: Mode) {
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request, srv) {
-      if (srv.upgrade(request)) return;
-      return new Response("no");
-    },
-    websocket: {
-      open(ws) {
-        ws.send(JSON.stringify({ type: "challenge", challengeId: "c1", challenge: "server-nonce-1234" }));
-      },
-      async message(ws, raw) {
-        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-        let message: Record<string, unknown>;
-        try {
-          message = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        if (message.type !== "auth-response") return;
-        if (mode === "no-auth-ok") {
-          ws.send(JSON.stringify({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } }));
-          return;
-        }
-        const proof =
-          mode === "no-proof"
-            ? undefined
-            : mode === "invalid-proof"
-              ? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-              : await computeServerProof(token, String(message.clientNonce));
-        const authOk: Record<string, unknown> = { type: "auth-ok", sessionId: "s1" };
-        if (proof !== undefined) authOk.proof = proof;
-        ws.send(JSON.stringify(authOk));
-        ws.send(JSON.stringify({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } }));
-      },
-    },
-  });
-  return { server, port: server.port };
+interface FakeSocket {
+  url: string;
+  readyState: number;
+  send(raw: string): void;
+  close(code?: number): void;
+}
+
+function installFakeWebSocket(token: string, mode: Mode): { sockets: FakeSocket[] } {
+  const sockets: FakeSocket[] = [];
+
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: ((event?: unknown) => void) | null = null;
+    onerror: ((event?: unknown) => void) | null = null;
+
+    constructor(public url: string) {
+      sockets.push(this);
+      setTimeout(() => this.handleOpen(), 0);
+    }
+
+    send(raw: string): void {
+      void this.handleClientMessage(raw);
+    }
+
+    close(code = 1000): void {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      setTimeout(() => this.onclose?.({ code }), 0);
+    }
+
+    private deliver(message: unknown): void {
+      if (this.readyState !== 1) return;
+      this.onmessage?.({ data: JSON.stringify(message) });
+    }
+
+    private handleOpen(): void {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      this.onopen?.();
+      this.deliver({ type: "challenge", challengeId: "c1", challenge: "server-nonce-1234" });
+    }
+
+    private async handleClientMessage(raw: string): Promise<void> {
+      let message: Record<string, unknown>;
+      try {
+        message = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (message.type !== "auth-response") return;
+      if (mode === "no-auth-ok") {
+        this.deliver({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } });
+        return;
+      }
+      const proof =
+        mode === "no-proof"
+          ? undefined
+          : mode === "invalid-proof"
+            ? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            : await computeServerProof(token, String(message.clientNonce));
+      const authOk: Record<string, unknown> = { type: "auth-ok", sessionId: "s1" };
+      if (proof !== undefined) authOk.proof = proof;
+      this.deliver(authOk);
+      this.deliver({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } });
+    }
+  }
+
+  (globalThis as Record<string, unknown>).WebSocket = FakeWebSocket;
+  return { sockets };
 }
 
 function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -61,7 +104,7 @@ function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
     const tick = () => {
       if (predicate()) return resolve();
       if (Date.now() - start > timeoutMs) return reject(new Error("timed out"));
-      setTimeout(tick, 20);
+      setTimeout(tick, 10);
     };
     tick();
   });
@@ -70,11 +113,11 @@ function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
 describe("WsClient mutual auth", () => {
   test("dispatches tool-call only after the server proves token knowledge", async () => {
     const token = randomNonce(32);
-    const { server, port } = startFakeServer(token, "valid");
+    installFakeWebSocket(token, "valid");
     const calls: Array<{ tool: string; reason: unknown }> = [];
     const statuses: string[] = [];
     const client = new WsClient(
-      { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
       {
         onToolCall: (_requestId, tool, args) => calls.push({ tool, reason: args.reason }),
         onStatus: (status) => statuses.push(status),
@@ -87,17 +130,16 @@ describe("WsClient mutual auth", () => {
       expect(statuses).toContain("connected");
     } finally {
       client.disconnect();
-      server.stop(true);
     }
   });
 
   test("ignores tool-call when the server proof is wrong", async () => {
     const token = randomNonce(32);
-    const { server, port } = startFakeServer(token, "invalid-proof");
+    installFakeWebSocket(token, "invalid-proof");
     const calls: unknown[] = [];
     const statuses: string[] = [];
     const client = new WsClient(
-      { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
       {
         onToolCall: (...args) => calls.push(args),
         onStatus: (status) => statuses.push(status),
@@ -106,22 +148,21 @@ describe("WsClient mutual auth", () => {
     try {
       client.connect();
       await waitFor(() => statuses.includes("auth-failed"));
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(calls.length).toBe(0);
       expect(statuses).not.toContain("connected");
     } finally {
       client.disconnect();
-      server.stop(true);
     }
   });
 
   test("ignores tool-call when auth-ok carries no proof", async () => {
     const token = randomNonce(32);
-    const { server, port } = startFakeServer(token, "no-proof");
+    installFakeWebSocket(token, "no-proof");
     const calls: unknown[] = [];
     const statuses: string[] = [];
     const client = new WsClient(
-      { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
       {
         onToolCall: (...args) => calls.push(args),
         onStatus: (status) => statuses.push(status),
@@ -130,21 +171,20 @@ describe("WsClient mutual auth", () => {
     try {
       client.connect();
       await waitFor(() => statuses.includes("auth-failed"));
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(calls.length).toBe(0);
     } finally {
       client.disconnect();
-      server.stop(true);
     }
   });
 
   test("ignores tool-call that arrives before any auth-ok", async () => {
     const token = randomNonce(32);
-    const { server, port } = startFakeServer(token, "no-auth-ok");
+    installFakeWebSocket(token, "no-auth-ok");
     const calls: unknown[] = [];
     const statuses: string[] = [];
     const client = new WsClient(
-      { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
       {
         onToolCall: (...args) => calls.push(args),
         onStatus: (status) => statuses.push(status),
@@ -152,25 +192,26 @@ describe("WsClient mutual auth", () => {
     );
     try {
       client.connect();
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       expect(calls.length).toBe(0);
       expect(statuses).not.toContain("connected");
     } finally {
       client.disconnect();
-      server.stop(true);
     }
   });
 
   test("rejects a non-loopback serverUrl without connecting", async () => {
     const token = randomNonce(32);
+    const { sockets } = installFakeWebSocket(token, "valid");
     const statuses: string[] = [];
     const client = new WsClient(
       { serverUrl: "ws://192.0.2.1:47100", authToken: token },
       { onToolCall: () => {}, onStatus: (status) => statuses.push(status) },
     );
     client.connect();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(statuses).toContain("auth-failed");
+    expect(sockets.length).toBe(0);
     expect(client.isOpen).toBe(false);
     client.disconnect();
   });

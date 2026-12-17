@@ -1,4 +1,5 @@
 import type { AttachedTabInfo } from "@chaperone/shared";
+import { chromeApi } from "./chrome-api";
 
 const STORAGE_KEY = "chaperone:attached-tabs";
 
@@ -7,12 +8,12 @@ export type AttachedTab = AttachedTabInfo;
 // Attachments are durable user intent, so they live in local storage and
 // survive both service-worker and browser restarts.
 export async function loadAttachedTabs(): Promise<AttachedTab[]> {
-  const stored = await chrome.storage.local.get(STORAGE_KEY);
+  const stored = await chromeApi().storage.local.get(STORAGE_KEY);
   return (stored[STORAGE_KEY] as AttachedTab[] | undefined) ?? [];
 }
 
 export async function saveAttachedTabs(tabs: AttachedTab[]): Promise<void> {
-  await chrome.storage.local.set({ [STORAGE_KEY]: tabs });
+  await chromeApi().storage.local.set({ [STORAGE_KEY]: tabs });
 }
 
 export function originOf(url: string | undefined): string | undefined {
@@ -47,7 +48,7 @@ export function patternForOrigin(origin: string): string {
 export async function ensureOriginPermission(origin: string): Promise<boolean> {
   if (originOf(origin) === undefined) return false;
   const pattern = patternForOrigin(origin);
-  const granted = await chrome.permissions.contains({ origins: [pattern] });
+  const granted = await chromeApi().permissions.contains({ origins: [pattern] });
   if (granted) return true;
-  return chrome.permissions.request({ origins: [pattern] });
+  return chromeApi().permissions.request({ origins: [pattern] });
 }

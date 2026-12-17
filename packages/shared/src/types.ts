@@ -149,4 +149,6 @@ export interface ApprovalResponse {
   id: string;
   approved: boolean;
   grantMinutes?: number;
+  /** Set when the user denies and flags the target label as commit-class. */
+  markAsCommit?: boolean;
 }

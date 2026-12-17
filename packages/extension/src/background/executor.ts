@@ -23,7 +23,7 @@ import {
 import type { ContentRequest, ContentResponse } from "../content/content";
 import { requestApproval } from "./approvals";
 import { approvedFingerprint, clearApproved, recordApproved, stripAgentFingerprint } from "./approved-targets";
-import { addGrant, addTaint, loadGrants, loadTaint } from "./policy-state";
+import { addCommitPattern, addGrant, addTaint, loadGrants, loadTaint } from "./policy-state";
 import type { AttachedTab } from "./tabs";
 
 export class ToolCallError extends Error {
@@ -117,6 +117,10 @@ async function gate(
   };
   const decision = await requestApproval(request);
   if (!decision.approved) {
+    if (decision.markAsCommit && risk !== "commit" && risk !== "navigation") {
+      const label = context?.name || targetLabel;
+      if (label) await addCommitPattern(label);
+    }
     if (decision.timedOut) {
       return {
         error: {

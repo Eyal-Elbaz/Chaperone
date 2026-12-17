@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { acquireChrome } from "./support/chrome-lock";
 
 interface FakeArea {
   data: Map<string, unknown>;
@@ -23,15 +24,17 @@ function fakeArea(): FakeArea {
 
 let session: FakeArea;
 let local: FakeArea;
+let releaseChrome: (() => void) | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
   session = fakeArea();
   local = fakeArea();
-  (globalThis as Record<string, unknown>).chrome = { storage: { session, local } };
+  releaseChrome = await acquireChrome({ storage: { session, local } });
 });
 
 afterEach(() => {
-  delete (globalThis as Record<string, unknown>).chrome;
+  releaseChrome?.();
+  releaseChrome = undefined;
 });
 
 describe("session epoch", () => {
