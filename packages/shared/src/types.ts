@@ -69,6 +69,8 @@ export interface ElementSignals {
   href?: string;
   disabled?: boolean;
   form?: FormSignals;
+  /** Label of the nearest enclosing section/fieldset/region, when one exists. */
+  sectionLabel?: string;
 }
 
 export interface RiskAssessment {

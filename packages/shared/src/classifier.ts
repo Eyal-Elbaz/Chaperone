@@ -143,9 +143,14 @@ export function classifyElement({ signals, patterns, currentOrigin }: ClassifyIn
   const tag = signals.tagName.toLowerCase();
   const role = (signals.role || "").toLowerCase();
 
-  const commitPattern = isCommitCapable(signals) ? matchPatternAnyForm(name, patterns.commit) : undefined;
-  if (commitPattern) {
-    reasons.push(`target label matches commit pattern "${commitPattern}"`);
+  const commitCapable = isCommitCapable(signals);
+  const labelCommit = commitCapable ? matchPatternAnyForm(name, patterns.commit) : undefined;
+  const sectionCommit = commitCapable ? matchPatternAnyForm(signals.sectionLabel, patterns.commit) : undefined;
+  const commitPattern = labelCommit ?? sectionCommit;
+  if (labelCommit) {
+    reasons.push(`target label matches commit pattern "${labelCommit}"`);
+  } else if (sectionCommit) {
+    reasons.push(`surrounding section "${signals.sectionLabel}" matches commit pattern "${sectionCommit}"`);
   }
 
   const hrefOrigin = signals.href ? crossOriginHref(signals.href, currentOrigin) : undefined;

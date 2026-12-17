@@ -80,10 +80,67 @@ function formSignalsOf(form: HTMLFormElement): FormSignals {
   };
 }
 
+function directChild(element: Element, tagName: string): Element | undefined {
+  for (const child of Array.from(element.children)) {
+    if (child.tagName.toLowerCase() === tagName) return child;
+  }
+  return undefined;
+}
+
+function sectionLabelFor(element: Element): string | undefined {
+  let current: Element | null = element.parentElement;
+  let headingFallback: string | undefined;
+  while (current && current !== document.body) {
+    const tag = current.tagName.toLowerCase();
+    if (tag === "fieldset") {
+      const legend = directChild(current, "legend");
+      const text = (legend?.textContent ?? "").trim();
+      if (text) return text.slice(0, 120);
+    }
+    const role = (current.getAttribute("role") ?? "").toLowerCase();
+    let labelled = current.getAttribute("aria-label")?.trim() ?? "";
+    if (!labelled) {
+      const ids = current.getAttribute("aria-labelledby")?.trim();
+      if (ids) {
+        labelled = ids
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+      }
+    }
+    const labelledContainer =
+      tag === "section" ||
+      tag === "form" ||
+      tag === "dialog" ||
+      tag === "fieldset" ||
+      role === "region" ||
+      role === "group" ||
+      role === "dialog" ||
+      role === "form";
+    if (labelled && labelledContainer) return labelled.slice(0, 120);
+    if (!headingFallback) {
+      for (const headingTag of ["h1", "h2", "h3", "h4", "h5", "h6"]) {
+        const heading = directChild(current, headingTag);
+        const text = (heading?.textContent ?? "").trim();
+        if (text) {
+          headingFallback = text.slice(0, 120);
+          break;
+        }
+      }
+    }
+    current = current.parentElement;
+  }
+  return headingFallback;
+}
+
 export function elementSignals(element: Element, accessibleName?: string): ElementSignals {
   const tagName = element.tagName.toLowerCase();
   const role = (element.getAttribute("role") ?? implicitRole(element)) || "generic";
   const signals: ElementSignals = { tagName, role, accessibleName };
+  const sectionLabel = sectionLabelFor(element);
+  if (sectionLabel) signals.sectionLabel = sectionLabel;
   if (element instanceof HTMLInputElement) {
     signals.inputType = element.type;
     signals.autocomplete = element.autocomplete || undefined;
