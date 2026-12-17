@@ -188,6 +188,39 @@ JSON validated by Zod schema (default shown):
 
 ---
 
+## Optional: Local LLM-Assisted Classification
+
+Chaperone's classifier is deterministic and pattern-based. You can optionally add a **local** LLM as an escalation-only fallback for `click` / `type` targets that rules classify as `interact` or `write`.
+
+This is **off by default**. Enable it by pointing the server at a local OpenAI-compatible chat endpoint, for example Ollama (`http://127.0.0.1:11434/v1/chat/completions`) or a llama.cpp server:
+
+```bash
+ollama serve & ollama pull llama3.2
+
+CHAPERONE_LLM_URL=http://127.0.0.1:11434/v1/chat/completions \
+CHAPERONE_LLM_MODEL=llama3.2 \
+bun run --cwd packages/server start
+```
+
+| Environment variable | Meaning |
+| :--- | :--- |
+| `CHAPERONE_LLM_URL` | Full OpenAI-compatible chat-completions URL. Must be a loopback `http(s)` address (`127.0.0.1`, `::1`, or `localhost`); anything else is ignored and logged. Unset = disabled. |
+| `CHAPERONE_LLM_MODEL` | Model name sent in the request (default `llama3.2`). |
+| `CHAPERONE_LLM_TIMEOUT_MS` | Server-side request timeout in milliseconds (default `3000`). |
+
+Safety properties of the fallback:
+
+- **Loopback only.** The endpoint URL is validated locally; remote/cloud URLs are refused, keeping this feature inside the local-only guarantee.
+- **Escalation only.** The suggestion is combined with `maxRisk`: it can raise risk (for example `interact` → `commit`, which then requires approval), never lower it. Targets already classified `commit` skip the LLM call entirely.
+- **Clearly labeled.** When the suggestion raises risk, the approval's **Why** row includes `LLM-suggested (local model): <reason>` alongside the deterministic rule reasons.
+- **Never auto-approves.** LLM output only raises risk; the policy engine and approval flow still decide.
+- **Best-effort.** HTTP errors, timeouts, malformed output, or an unreachable endpoint fall back silently to the deterministic classifier (the extension also times out its request after ~4s). Because it is a fallback, the action is never blocked by LLM unavailability.
+- **Untrusted input.** Target fields (role, accessible name, visible text, section/fieldset label, form target, origin) are sent as clamped JSON data, and the system prompt instructs the model to ignore instructions inside page text. Treat the result as a heuristic, not proof.
+
+The feature is also negotiated over the authenticated WebSocket: the server advertises `llm: true/false` in `auth-ok`, and the extension only sends classification requests when advertised.
+
+---
+
 ## Security Model
 
 The extension and server share a 256-bit token generated on first run and stored user-only (`0600`). They prove knowledge of it via HMAC challenge-response so the secret never crosses the wire. The WebSocket binds strictly to `127.0.0.1` and rejects connections whose `Origin` is not an extension origin. Snapshots mask password fields, card fields, and secret-looking strings, and every tool call is written to an append-only, SHA-256 hash-chained audit log with redacted arguments.

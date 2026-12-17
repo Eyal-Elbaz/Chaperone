@@ -19,7 +19,7 @@ afterEach(() => {
   (globalThis as Record<string, unknown>).WebSocket = RealWebSocket;
 });
 
-type Mode = "valid" | "invalid-proof" | "no-proof" | "no-auth-ok";
+type Mode = "valid" | "invalid-proof" | "no-proof" | "no-auth-ok" | "llm";
 
 interface FakeSocket {
   url: string;
@@ -76,6 +76,16 @@ function installFakeWebSocket(token: string, mode: Mode): { sockets: FakeSocket[
       } catch {
         return;
       }
+      if (message.type === "llm-classify-request") {
+        this.deliver({
+          type: "llm-classify-response",
+          requestId: message.requestId,
+          ok: true,
+          risk: "commit",
+          reason: "fake suggestion",
+        });
+        return;
+      }
       if (message.type !== "auth-response") return;
       if (mode === "no-auth-ok") {
         this.deliver({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } });
@@ -87,9 +97,10 @@ function installFakeWebSocket(token: string, mode: Mode): { sockets: FakeSocket[
           : mode === "invalid-proof"
             ? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
             : await computeServerProof(token, String(message.clientNonce));
-      const authOk: Record<string, unknown> = { type: "auth-ok", sessionId: "s1" };
+      const authOk: Record<string, unknown> = { type: "auth-ok", sessionId: "s1", llm: mode === "llm" };
       if (proof !== undefined) authOk.proof = proof;
       this.deliver(authOk);
+      if (mode === "llm") return;
       this.deliver({ type: "tool-call", requestId: "r1", tool: "snapshot", args: { reason: "test" } });
     }
   }
@@ -214,5 +225,48 @@ describe("WsClient mutual auth", () => {
     expect(sockets.length).toBe(0);
     expect(client.isOpen).toBe(false);
     client.disconnect();
+  });
+
+  test("classifyTarget returns the server's suggestion when llm support is advertised", async () => {
+    const token = randomNonce(32);
+    installFakeWebSocket(token, "llm");
+    const statuses: string[] = [];
+    const client = new WsClient(
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
+      { onToolCall: () => {}, onStatus: (status) => statuses.push(status) },
+    );
+    try {
+      client.connect();
+      await waitFor(() => statuses.includes("connected"));
+      expect(client.llmEnabled).toBe(true);
+      const suggestion = await client.classifyTarget({
+        origin: "https://shop.example",
+        role: "button",
+        name: "Continue",
+        visibleText: "Continue",
+        sectionLabel: "Delete account",
+      });
+      expect(suggestion).toEqual({ risk: "commit", reason: "fake suggestion" });
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  test("classifyTarget returns undefined when the server has no LLM classifier", async () => {
+    const token = randomNonce(32);
+    installFakeWebSocket(token, "valid");
+    const statuses: string[] = [];
+    const client = new WsClient(
+      { serverUrl: "ws://127.0.0.1:47100", authToken: token },
+      { onToolCall: () => {}, onStatus: (status) => statuses.push(status) },
+    );
+    try {
+      client.connect();
+      await waitFor(() => statuses.includes("connected"));
+      expect(client.llmEnabled).toBe(false);
+      expect(await client.classifyTarget({ role: "button", name: "Continue", visibleText: "Continue" })).toBeUndefined();
+    } finally {
+      client.disconnect();
+    }
   });
 });

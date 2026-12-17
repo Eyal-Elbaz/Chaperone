@@ -15,6 +15,7 @@ import {
   formatFindings,
   type ApprovalContext,
   type ApprovalRequest,
+  type LlmTarget,
   type MaskingOptions,
   type PolicyConfig,
   type RiskClass,
@@ -45,6 +46,8 @@ export interface ExecutorDeps {
   recordLinks: (tabId: number, urls: string[]) => void;
   /** True when the URL appeared as a link in the tab's last snapshot. */
   knownLink: (tabId: number, url: string) => boolean;
+  /** Optional local LLM classifier; suggestions can only raise the risk. */
+  llmClassify?: (target: LlmTarget) => Promise<{ risk: RiskClass; reason: string } | undefined>;
 }
 
 export type ExecutorOutcome =
@@ -149,6 +152,40 @@ function approvalContextFor(origin: string, described: Extract<ContentResponse, 
     formTarget: described.fingerprint.formAction || undefined,
     reasons: described.entry.reasons,
   };
+}
+
+/**
+ * Consults the optional local LLM classifier and applies its suggestion only
+ * when it raises the deterministic risk. The suggestion is labeled in the
+ * approval reasons; it can never lower a classification or auto-approve, and
+ * failures/timeouts are ignored.
+ */
+async function applyLlmEscalation(
+  deps: ExecutorDeps,
+  origin: string,
+  described: Extract<ContentResponse, { op: "describe" }>,
+): Promise<void> {
+  if (!deps.llmClassify) return;
+  if (described.entry.risk === "commit") return;
+  const target: LlmTarget = {
+    origin,
+    role: described.entry.role,
+    name: described.entry.name,
+    visibleText: described.fingerprint.visibleText,
+    sectionLabel: described.signals.sectionLabel,
+    formTarget: described.fingerprint.formAction || undefined,
+  };
+  let suggestion: { risk: RiskClass; reason: string } | undefined;
+  try {
+    suggestion = await deps.llmClassify(target);
+  } catch {
+    suggestion = undefined;
+  }
+  if (!suggestion) return;
+  const escalated = maxRisk(described.entry.risk, suggestion.risk);
+  if (escalated === described.entry.risk) return;
+  described.entry.risk = escalated;
+  described.entry.reasons = [...(described.entry.reasons ?? []), `LLM-suggested (local model): ${suggestion.reason}`];
 }
 
 function checkRate(deps: ExecutorDeps, tool: string, policy: PolicyConfig): void {
@@ -329,6 +366,7 @@ async function dispatch(
       const tab = defaultTab(tabs, args.tab as number | undefined);
       const ref = requireString(args, "ref");
       const described = await describeRef(deps, tab.tabId, ref, policy);
+      await applyLlmEscalation(deps, tab.origin, described);
       const gateResult = await gate(
         deps,
         tab.origin,
@@ -357,6 +395,7 @@ async function dispatch(
       const text = requireString(args, "text");
       const submit = args.submit === true;
       const described = await describeRef(deps, tab.tabId, ref, policy);
+      await applyLlmEscalation(deps, tab.origin, described);
       // A newline in typed text presses Enter, and Space/Enter on a focused
       // control activates it, so the risk is the max of the field's own risk,
       // the submit risk and what the typed text would do.

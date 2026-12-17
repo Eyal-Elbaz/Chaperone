@@ -108,6 +108,7 @@ async function handleToolCall(requestId: string, tool: string, args: Record<stri
       limiter,
       recordLinks: (tabId, urls) => snapshotLinks.set(tabId, new Set(urls)),
       knownLink: (tabId, url) => snapshotLinks.get(tabId)?.has(url) ?? false,
+      llmClassify: (target) => (ws ? ws.classifyTarget(target) : Promise.resolve(undefined)),
     },
     tool,
     args,

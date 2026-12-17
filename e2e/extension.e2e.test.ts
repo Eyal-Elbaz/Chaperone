@@ -882,6 +882,101 @@ describe("extension E2E", () => {
     await page.close();
   }, 20_000);
 
+  test("a local LLM suggestion can raise risk and is labeled in the approval", async () => {
+    const { page, tabId } = await attachFixture("/spoofed.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const originalPolicy = structuredClone(state.state.policy);
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({
+      port: 0,
+      token,
+      logger: () => {},
+      llmClassifier: async () => ({ risk: "commit", reason: "looks like a destructive action" }),
+    });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const detailsRef = refFor(snap, (entry) => entry.label === "Show details");
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool("click", { reason: "show details", ref: detailsRef, tab: tabId });
+      const request = await approval;
+      expect(request.risk).toBe("commit");
+      const reasons = request.context?.reasons ?? [];
+      expect(reasons.some((entry) => entry.includes("LLM-suggested (local model): looks like a destructive action"))).toBe(true);
+      expect(reasons.some((entry) => entry.includes("interactive control"))).toBe(true);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+    } finally {
+      await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
+  test("a local LLM suggestion never lowers deterministic risk", async () => {
+    const { page, tabId } = await attachFixture("/account.html");
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const originalPolicy = structuredClone(state.state.policy);
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({
+      port: 0,
+      token,
+      logger: () => {},
+      llmClassifier: async () => ({ risk: "read", reason: "looks harmless" }),
+    });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const snap = await snapshot(tabId);
+      const deleteRef = refFor(snap, (entry) => entry.label === "Delete account");
+
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool("click", { reason: "delete account", ref: deleteRef, tab: tabId });
+      const request = await approval;
+      expect(request.risk).toBe("commit");
+      expect((request.context?.reasons ?? []).some((entry) => entry.includes("LLM-suggested"))).toBe(false);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+      expect(await page.locator("#delete-status").textContent()).toBe("");
+    } finally {
+      await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), originalPolicy);
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
