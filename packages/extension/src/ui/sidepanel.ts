@@ -5,6 +5,7 @@ import {
   type AttachedTabInfo,
   type PolicyConfig,
 } from "@chaperone/shared";
+import { agentBadgeLabel, approvalsTabLabel, tabsEmptyMessage } from "./status-labels";
 
 interface StateResponse {
   ok: boolean;
@@ -33,6 +34,8 @@ function renderApprovals(): void {
   const container = el("approvals");
   container.replaceChildren();
   el("approvals-empty").classList.toggle("hidden", approvals.length > 0);
+  const approvalsTab = document.querySelector<HTMLButtonElement>('.nav[data-view="approvals"]');
+  if (approvalsTab) approvalsTab.textContent = approvalsTabLabel(approvals.length);
   for (const request of approvals) {
     const card = document.createElement("div");
     card.className = "approval-card";
@@ -142,10 +145,11 @@ function renderApprovals(): void {
   }
 }
 
-function renderTabs(tabs: AttachedTabInfo[], taint: string[]): void {
+function renderTabs(tabs: AttachedTabInfo[], taint: string[], connected = true): void {
   const container = el("tabs");
   container.replaceChildren();
   el("tabs-empty").classList.toggle("hidden", tabs.length > 0);
+  el("tabs-empty").textContent = tabsEmptyMessage(connected);
   el("taint").textContent = taint.length > 0 ? taint.join(", ") : "none";
   for (const tab of tabs) {
     const card = document.createElement("div");
@@ -166,6 +170,7 @@ function renderTabs(tabs: AttachedTabInfo[], taint: string[]): void {
     card.append(meta, detach);
     container.append(card);
   }
+  el("agent-badge").textContent = agentBadgeLabel(tabs.length);
   el("agent-badge").classList.toggle("hidden", tabs.length === 0);
   el<HTMLButtonElement>("kill").disabled = tabs.length === 0;
 }
@@ -212,7 +217,7 @@ async function refresh(): Promise<void> {
   const response = await send<StateResponse>({ type: "chaperone:get-state" });
   if (!response.ok) return;
   renderStatus(response.state.status);
-  renderTabs(response.state.tabs, response.state.taint);
+  renderTabs(response.state.tabs, response.state.taint, response.state.status === "connected");
   renderPolicy(response.state.policy);
 }
 
