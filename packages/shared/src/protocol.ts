@@ -9,7 +9,7 @@ export const PROTOCOL_VERSION = 1;
 
 export type ClientToServerMessage =
   | { type: "hello"; protocol: typeof PROTOCOL_VERSION; role: "extension"; version: string }
-  | { type: "auth-response"; challengeId: string; response: string }
+  | { type: "auth-response"; challengeId: string; response: string; clientNonce: string }
   | { type: "tabs-updated"; tabs: AttachedTabInfo[] }
   | { type: "tool-result"; requestId: string; ok: true; data: unknown }
   | { type: "tool-result"; requestId: string; ok: false; error: { code: string; message: string } }
@@ -20,7 +20,7 @@ export type ClientToServerMessage =
 
 export type ServerToClientMessage =
   | { type: "challenge"; challengeId: string; challenge: string }
-  | { type: "auth-ok"; sessionId: string }
+  | { type: "auth-ok"; sessionId: string; proof: string }
   | { type: "auth-failed"; reason: string }
   | { type: "tool-call"; requestId: string; tool: string; args: Record<string, unknown> }
   | { type: "ping" }

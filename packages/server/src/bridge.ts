@@ -9,6 +9,7 @@ import {
   PROTOCOL_VERSION,
   challengeMessage,
   computeChallengeResponse,
+  computeServerProof,
   hmacSha256Base64Url,
   safeEqual,
   verifyChallengeResponse,
@@ -181,6 +182,11 @@ export class Bridge extends EventEmitter {
           socket.close(CLOSE_AUTH_FAILED, "unexpected auth response");
           return;
         }
+        if (typeof message.clientNonce !== "string" || message.clientNonce.length < 16) {
+          this.logger("extension auth response missing a client nonce");
+          socket.close(CLOSE_AUTH_FAILED, "missing client nonce");
+          return;
+        }
         const valid = await verifyChallengeResponse(this.options.token, state.challenge, message.response);
         if (!valid) {
           this.logger("extension failed HMAC authentication");
@@ -198,7 +204,10 @@ export class Bridge extends EventEmitter {
         }
         this.socket = socket;
         state.authed = true;
-        socket.send(JSON.stringify({ type: "auth-ok", sessionId: randomUUID() }));
+        // Prove our own knowledge of the token over the extension's nonce, so
+        // a look-alike local server cannot impersonate the bridge.
+        const proof = await computeServerProof(this.options.token, message.clientNonce);
+        socket.send(JSON.stringify({ type: "auth-ok", sessionId: randomUUID(), proof }));
         this.emit("connected");
         return;
       }

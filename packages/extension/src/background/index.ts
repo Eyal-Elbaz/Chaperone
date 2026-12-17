@@ -1,6 +1,7 @@
 import {
   RateLimiter,
   DEFAULT_POLICY,
+  validateServerUrl,
   type ApprovalResponse,
   type RiskClass,
 } from "@chaperone/shared";
@@ -325,6 +326,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "chaperone:settings": {
       void (async () => {
         if (message.settings) {
+          const candidate = message.settings as { serverUrl?: string; authToken?: string };
+          const urlCheck = validateServerUrl(candidate.serverUrl ?? "");
+          if (!urlCheck.ok) {
+            sendResponse({ ok: false, error: `serverUrl rejected: ${urlCheck.reason}` });
+            return;
+          }
           await chrome.storage.local.set({ [SETTINGS_KEY]: message.settings });
           ws?.disconnect();
           ws = undefined;

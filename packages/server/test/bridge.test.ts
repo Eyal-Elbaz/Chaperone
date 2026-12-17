@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import WebSocket from "ws";
-import { computeChallengeResponse, randomNonce } from "@chaperone/shared";
+import { computeChallengeResponse, computeServerProof, randomNonce, verifyServerProof } from "@chaperone/shared";
 import { Bridge } from "../src/bridge";
 
 const TOKEN = randomNonce(32);
@@ -54,16 +54,19 @@ async function connect(port: number, origin: string): Promise<TestClient> {
   };
 }
 
-async function authenticate(port: number): Promise<{ client: TestClient; bridge: Bridge }> {
+async function authenticate(port: number): Promise<{ client: TestClient; bridge: Bridge; clientNonce: string }> {
   const bridge = bridges.at(-1)!;
   const client = await connect(port, EXTENSION_ORIGIN);
   const challenge = await client.next();
   client.socket.send(JSON.stringify({ type: "hello", protocol: 1, role: "extension", version: "test" }));
+  const clientNonce = randomNonce(32);
   const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
-  client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response }));
+  client.socket.send(
+    JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response, clientNonce }),
+  );
   const ok = await client.next();
   expect(ok.type).toBe("auth-ok");
-  return { client, bridge };
+  return { client, bridge, clientNonce };
 }
 
 describe("Bridge", () => {
@@ -161,5 +164,35 @@ describe("Bridge", () => {
     const { port } = await startBridge();
     const client = await connect(port, "https://evil.test");
     expect(await client.closed).toBe(4403);
+  });
+
+  test("auth-ok carries a proof over the extension's client nonce", async () => {
+    const { port } = await startBridge();
+    const bridge = bridges.at(-1)!;
+    const client = await connect(port, EXTENSION_ORIGIN);
+    const challenge = await client.next();
+    client.socket.send(JSON.stringify({ type: "hello", protocol: 1, role: "extension", version: "test" }));
+    const clientNonce = randomNonce(32);
+    const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
+    client.socket.send(
+      JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response, clientNonce }),
+    );
+    const ok = await client.next();
+    expect(ok.type).toBe("auth-ok");
+    expect(typeof ok.proof).toBe("string");
+    expect(await verifyServerProof(TOKEN, clientNonce, String(ok.proof))).toBe(true);
+    expect(await verifyServerProof(TOKEN, randomNonce(32), String(ok.proof))).toBe(false);
+    void bridge;
+    client.socket.close();
+  });
+
+  test("rejects an auth-response without a client nonce", async () => {
+    const { port } = await startBridge();
+    const client = await connect(port, EXTENSION_ORIGIN);
+    const challenge = await client.next();
+    client.socket.send(JSON.stringify({ type: "hello", protocol: 1, role: "extension", version: "test" }));
+    const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
+    client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response }));
+    expect(await client.closed).toBe(4401);
   });
 });

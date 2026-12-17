@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { computeChallengeResponse, randomNonce, verifyChallengeResponse } from "../src/auth";
+import {
+  computeChallengeResponse,
+  computeServerProof,
+  randomNonce,
+  verifyChallengeResponse,
+  verifyServerProof,
+} from "../src/auth";
+import { validateServerUrl } from "../src/server-url";
 import { RateLimiter } from "../src/rate-limit";
 
 describe("HMAC challenge-response", () => {
@@ -32,6 +39,67 @@ describe("HMAC challenge-response", () => {
   test("nonces are unique", () => {
     expect(randomNonce()).not.toBe(randomNonce());
   });
+});
+
+describe("server proof (mutual auth)", () => {
+  const token = randomNonce(32);
+
+  test("proofs are 32-byte base64url", async () => {
+    const proof = await computeServerProof(token, randomNonce());
+    expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  test("the correct token verifies the server proof", async () => {
+    const nonce = randomNonce();
+    const proof = await computeServerProof(token, nonce);
+    expect(await verifyServerProof(token, nonce, proof)).toBe(true);
+  });
+
+  test("a wrong token fails the server proof", async () => {
+    const nonce = randomNonce();
+    const proof = await computeServerProof(randomNonce(32), nonce);
+    expect(await verifyServerProof(token, nonce, proof)).toBe(false);
+  });
+
+  test("a proof for a different client nonce fails", async () => {
+    const proof = await computeServerProof(token, randomNonce());
+    expect(await verifyServerProof(token, randomNonce(), proof)).toBe(false);
+  });
+
+  test("server proof and extension response are domain-separated", async () => {
+    const nonce = randomNonce();
+    const response = await computeChallengeResponse(token, nonce);
+    const proof = await computeServerProof(token, nonce);
+    expect(response).not.toBe(proof);
+    expect(await verifyServerProof(token, nonce, response)).toBe(false);
+  });
+});
+
+describe("validateServerUrl", () => {
+  const accepted = [
+    "ws://127.0.0.1:47100",
+    "ws://localhost:47100",
+    "ws://[::1]:47100",
+    "wss://127.0.0.1:47100",
+  ];
+  for (const url of accepted) {
+    test(`accepts loopback ${url}`, () => {
+      expect(validateServerUrl(url).ok).toBe(true);
+    });
+  }
+  const rejected = [
+    "ws://evil.example:47100",
+    "ws://192.168.1.10:47100",
+    "ws://0.0.0.0:47100",
+    "https://127.0.0.1:47100",
+    "not a url",
+    "",
+  ];
+  for (const url of rejected) {
+    test(`rejects ${JSON.stringify(url)}`, () => {
+      expect(validateServerUrl(url).ok).toBe(false);
+    });
+  }
 });
 
 describe("RateLimiter", () => {

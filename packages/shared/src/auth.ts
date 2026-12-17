@@ -47,3 +47,22 @@ export async function verifyChallengeResponse(token: string, challenge: string, 
   const expected = await computeChallengeResponse(token, challenge);
   return safeEqual(expected, response);
 }
+
+export const SERVER_PROOF_PREFIX = "chaperone-server-proof-v1";
+
+/**
+ * Domain-separated from the extension's challenge response so a proof can
+ * never be replayed as a response (or vice versa).
+ */
+export function serverProofMessage(clientNonce: string): string {
+  return `${SERVER_PROOF_PREFIX}:${clientNonce}`;
+}
+
+export async function computeServerProof(token: string, clientNonce: string): Promise<string> {
+  return hmacSha256Base64Url(token, serverProofMessage(clientNonce));
+}
+
+export async function verifyServerProof(token: string, clientNonce: string, proof: string): Promise<boolean> {
+  const expected = await computeServerProof(token, clientNonce);
+  return safeEqual(expected, proof);
+}

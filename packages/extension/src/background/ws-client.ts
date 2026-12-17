@@ -1,6 +1,9 @@
 import {
   computeChallengeResponse,
   PROTOCOL_VERSION,
+  randomNonce,
+  validateServerUrl,
+  verifyServerProof,
   type ApprovalRequest,
   type AttachedTabInfo,
   type ClientToServerMessage,
@@ -24,6 +27,12 @@ export class WsClient {
   private reconnectAttempt = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private stopped = false;
+  // True only after the server has proven it knows the token over our nonce.
+  private authenticated = false;
+  private clientNonce?: string;
+  // Incoming messages are handled strictly in order so an auth-ok's async
+  // verification always completes before a tool-call that follows it.
+  private messageQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly settings: ExtensionSettings,
@@ -37,6 +46,13 @@ export class WsClient {
       this.handlers.onStatus("auth-failed");
       return;
     }
+    const urlCheck = validateServerUrl(this.settings.serverUrl);
+    if (!urlCheck.ok) {
+      this.handlers.onStatus("auth-failed");
+      return;
+    }
+    this.authenticated = false;
+    this.clientNonce = undefined;
     const socket = new WebSocket(this.settings.serverUrl);
     this.socket = socket;
     socket.onopen = () => {
@@ -44,10 +60,12 @@ export class WsClient {
       this.send({ type: "hello", protocol: PROTOCOL_VERSION, role: "extension", version: chrome.runtime.getManifest().version });
     };
     socket.onmessage = (event) => {
-      void this.handleMessage(event.data as string);
+      this.messageQueue = this.messageQueue.then(() => this.handleMessage(event.data as string)).catch(() => {});
     };
     socket.onclose = () => {
       if (this.socket === socket) this.socket = undefined;
+      this.authenticated = false;
+      this.clientNonce = undefined;
       this.handlers.onStatus("disconnected");
       this.scheduleReconnect();
     };
@@ -96,17 +114,38 @@ export class WsClient {
     }
     switch (message.type) {
       case "challenge": {
+        this.authenticated = false;
+        this.clientNonce = randomNonce(32);
         const response = await computeChallengeResponse(this.settings.authToken, message.challenge);
-        this.send({ type: "auth-response", challengeId: message.challengeId, response });
+        this.send({
+          type: "auth-response",
+          challengeId: message.challengeId,
+          response,
+          clientNonce: this.clientNonce,
+        });
         break;
       }
-      case "auth-ok":
+      case "auth-ok": {
+        const nonce = this.clientNonce;
+        const proof = typeof message.proof === "string" ? message.proof : "";
+        if (!nonce || !(await verifyServerProof(this.settings.authToken, nonce, proof))) {
+          this.authenticated = false;
+          this.handlers.onStatus("auth-failed");
+          this.socket?.close();
+          break;
+        }
+        this.authenticated = true;
         this.handlers.onStatus("connected");
         break;
+      }
       case "auth-failed":
+        this.authenticated = false;
         this.handlers.onStatus("auth-failed");
         break;
       case "tool-call":
+        // Never act on tool calls until the server has proven it knows the
+        // token; an impostor on the loopback port could otherwise drive us.
+        if (!this.authenticated) break;
         this.handlers.onToolCall(message.requestId, message.tool, message.args);
         break;
       case "ping":
