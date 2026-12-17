@@ -12,6 +12,21 @@ const GRANTS_KEY = "chaperone:grants";
 const TAINT_KEY = "chaperone:taint";
 const EPOCH_KEY = "chaperone:epoch";
 
+// Taint and grants are read-modify-write over session storage. Parallel
+// actions (two snapshots completing at once, concurrent grant approvals)
+// would otherwise read the same value and the last write would win, losing
+// an origin or a grant. A promise chain serializes every mutation.
+let stateWriteQueue: Promise<void> = Promise.resolve();
+
+function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const result = stateWriteQueue.then(operation, operation);
+  stateWriteQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 let cachedPolicy: PolicyConfig | undefined;
 
 export async function loadPolicy(): Promise<PolicyConfig> {
@@ -43,17 +58,21 @@ export async function loadGrants(): Promise<ApprovalGrant[]> {
   return grants.filter((grant) => grant.expiresAt > now);
 }
 
-export async function addGrant(origin: string, risk: RiskClass, minutes: number): Promise<void> {
+export function addGrant(origin: string, risk: RiskClass, minutes: number): Promise<void> {
   // Commit actions always ask; a time-limited grant must never pre-approve
   // them, regardless of which caller asks.
-  if (risk === "commit") return;
-  const grants = await loadGrants();
-  grants.push(makeGrant(origin, risk, minutes));
-  await chrome.storage.session.set({ [GRANTS_KEY]: grants });
+  if (risk === "commit") return Promise.resolve();
+  return serializeWrite(async () => {
+    const grants = await loadGrants();
+    grants.push(makeGrant(origin, risk, minutes));
+    await chrome.storage.session.set({ [GRANTS_KEY]: grants });
+  });
 }
 
-export async function clearGrants(): Promise<void> {
-  await chrome.storage.session.remove(GRANTS_KEY);
+export function clearGrants(): Promise<void> {
+  return serializeWrite(async () => {
+    await chrome.storage.session.remove(GRANTS_KEY);
+  });
 }
 
 export async function loadTaint(): Promise<string[]> {
@@ -61,16 +80,20 @@ export async function loadTaint(): Promise<string[]> {
   return (stored[TAINT_KEY] as string[] | undefined) ?? [];
 }
 
-export async function addTaint(origin: string): Promise<void> {
-  const taint = await loadTaint();
-  if (!taint.includes(origin)) {
-    taint.push(origin);
-    await chrome.storage.session.set({ [TAINT_KEY]: taint });
-  }
+export function addTaint(origin: string): Promise<void> {
+  return serializeWrite(async () => {
+    const taint = await loadTaint();
+    if (!taint.includes(origin)) {
+      taint.push(origin);
+      await chrome.storage.session.set({ [TAINT_KEY]: taint });
+    }
+  });
 }
 
-export async function clearTaint(): Promise<void> {
-  await chrome.storage.session.remove(TAINT_KEY);
+export function clearTaint(): Promise<void> {
+  return serializeWrite(async () => {
+    await chrome.storage.session.remove(TAINT_KEY);
+  });
 }
 
 /**
