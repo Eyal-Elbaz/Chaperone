@@ -4,6 +4,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   CLOSE_AUTH_FAILED,
   CLOSE_BAD_ORIGIN,
+  CLOSE_MESSAGE_TOO_BIG,
   CLOSE_PROTOCOL,
   CLOSE_REPLACED,
   PROTOCOL_VERSION,
@@ -11,6 +12,7 @@ import {
   computeChallengeResponse,
   computeServerProof,
   hmacSha256Base64Url,
+  isClientMessage,
   safeEqual,
   verifyChallengeResponse,
   type ApprovalRequest,
@@ -24,6 +26,8 @@ export interface BridgeOptions {
   host?: string;
   allowedOrigin?: (origin: string | undefined) => boolean;
   requestTimeoutMs?: number;
+  authTimeoutMs?: number;
+  maxPayload?: number;
   logger?: (line: string) => void;
 }
 
@@ -60,6 +64,14 @@ export function defaultOriginCheck(origin: string | undefined): boolean {
   return typeof origin === "string" && origin.startsWith("chrome-extension://");
 }
 
+function rawByteLength(raw: unknown): number {
+  if (typeof raw === "string") return Buffer.byteLength(raw);
+  if (Array.isArray(raw)) return raw.reduce((sum, part) => sum + rawByteLength(part), 0);
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  if (ArrayBuffer.isView(raw)) return raw.byteLength;
+  return 0;
+}
+
 export class Bridge extends EventEmitter {
   private wss?: WebSocketServer;
   // Set only once a connection has proven knowledge of the token.
@@ -91,7 +103,7 @@ export class Bridge extends EventEmitter {
 
   async start(port = this.options.port): Promise<number> {
     const host = this.options.host ?? "127.0.0.1";
-    this.wss = new WebSocketServer({ host, port });
+    this.wss = new WebSocketServer({ host, port, maxPayload: this.options.maxPayload ?? 1_048_576 });
     await new Promise<void>((resolve, reject) => {
       this.wss!.once("listening", resolve);
       this.wss!.once("error", reject);
@@ -137,12 +149,41 @@ export class Bridge extends EventEmitter {
       socket.close(CLOSE_BAD_ORIGIN, "origin not allowed");
       return;
     }
-    const authState = { challengeId: randomUUID(), challenge: randomUUID() + randomUUID(), helloSeen: false, authed: false };
+    const authTimeoutMs = this.options.authTimeoutMs ?? 5_000;
+    let authTimer: ReturnType<typeof setTimeout> | undefined;
+    const authState = {
+      challengeId: randomUUID(),
+      challenge: randomUUID() + randomUUID(),
+      helloSeen: false,
+      authed: false,
+      clearAuthTimer: () => {
+        if (authTimer !== undefined) clearTimeout(authTimer);
+        authTimer = undefined;
+      },
+    };
+    authTimer = setTimeout(() => {
+      if (!authState.authed) {
+        this.logger("closing unauthenticated connection after auth timeout");
+        socket.close(CLOSE_AUTH_FAILED, "auth timeout");
+      }
+    }, authTimeoutMs);
 
+    const maxPayload = this.options.maxPayload ?? 1_048_576;
     socket.on("message", (raw) => {
-      void this.handleMessage(socket, raw.toString(), authState);
+      // ws enforces maxPayload on Node; this explicit check keeps the limit
+      // effective on runtimes that shim the WebSocket implementation.
+      if (rawByteLength(raw) > maxPayload) {
+        this.logger("closing connection: frame exceeds maxPayload");
+        socket.close(CLOSE_MESSAGE_TOO_BIG, "message too big");
+        return;
+      }
+      void this.handleMessage(socket, raw.toString(), authState).catch((error: unknown) => {
+        this.logger(`message handling failed: ${error instanceof Error ? error.message : String(error)}`);
+        socket.close(CLOSE_PROTOCOL, "message handling error");
+      });
     });
     socket.on("close", () => {
+      authState.clearAuthTimer();
       if (this.socket === socket) {
         this.socket = undefined;
         this.tabs = [];
@@ -158,15 +199,26 @@ export class Bridge extends EventEmitter {
   private async handleMessage(
     socket: WebSocket,
     raw: string,
-    state: { challengeId: string; challenge: string; helloSeen: boolean; authed: boolean },
+    state: {
+      challengeId: string;
+      challenge: string;
+      helloSeen: boolean;
+      authed: boolean;
+      clearAuthTimer: () => void;
+    },
   ): Promise<void> {
-    let message: ClientToServerMessage;
+    let parsed: unknown;
     try {
-      message = JSON.parse(raw) as ClientToServerMessage;
+      parsed = JSON.parse(raw);
     } catch {
       socket.close(CLOSE_PROTOCOL, "invalid json");
       return;
     }
+    if (!isClientMessage(parsed)) {
+      socket.close(CLOSE_PROTOCOL, "invalid message");
+      return;
+    }
+    const message = parsed;
 
     if (!state.authed) {
       if (message.type === "hello") {
@@ -204,6 +256,7 @@ export class Bridge extends EventEmitter {
         }
         this.socket = socket;
         state.authed = true;
+        state.clearAuthTimer();
         // Prove our own knowledge of the token over the extension's nonce, so
         // a look-alike local server cannot impersonate the bridge.
         const proof = await computeServerProof(this.options.token, message.clientNonce);

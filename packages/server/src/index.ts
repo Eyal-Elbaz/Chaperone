@@ -5,12 +5,14 @@ import { AuditLog } from "./audit";
 import { Bridge } from "./bridge";
 import { loadConfig, loadOrCreateToken } from "./config";
 import { buildMcpServer } from "./mcp";
+import { installProcessSafety } from "./process-safety";
 
 function log(line: string): void {
   process.stderr.write(`[chaperone] ${line}\n`);
 }
 
 async function main(): Promise<void> {
+  installProcessSafety(log);
   const config = loadConfig();
   const token = loadOrCreateToken(config.tokenFile);
 

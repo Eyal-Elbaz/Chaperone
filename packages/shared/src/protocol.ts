@@ -47,6 +47,7 @@ export const CLOSE_AUTH_FAILED = 4401;
 export const CLOSE_BAD_ORIGIN = 4403;
 export const CLOSE_PROTOCOL = 4400;
 export const CLOSE_REPLACED = 4409;
+export const CLOSE_MESSAGE_TOO_BIG = 1009;
 
 export interface AuditDecision {
   decision: "allow" | "deny" | "ask" | "timeout";
@@ -54,5 +55,7 @@ export interface AuditDecision {
 }
 
 export function isClientMessage(value: unknown): value is ClientToServerMessage {
-  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const type = (value as { type?: unknown }).type;
+  return typeof type === "string" && type.length > 0;
 }

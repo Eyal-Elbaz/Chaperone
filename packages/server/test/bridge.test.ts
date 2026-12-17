@@ -195,4 +195,65 @@ describe("Bridge", () => {
     client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response }));
     expect(await client.closed).toBe(4401);
   });
+
+  test("null message is rejected as a protocol error", async () => {
+    const { port } = await startBridge();
+    const client = await connect(port, EXTENSION_ORIGIN);
+    await client.next(); // challenge
+    client.socket.send("null");
+    expect(await client.closed).toBe(4400);
+  });
+
+  test("array message is rejected as a protocol error", async () => {
+    const { port } = await startBridge();
+    const client = await connect(port, EXTENSION_ORIGIN);
+    await client.next();
+    client.socket.send("[]");
+    expect(await client.closed).toBe(4400);
+  });
+
+  test("a message with a non-string type is rejected as a protocol error", async () => {
+    const { port } = await startBridge();
+    const client = await connect(port, EXTENSION_ORIGIN);
+    await client.next();
+    client.socket.send(JSON.stringify({ type: 42 }));
+    expect(await client.closed).toBe(4400);
+  });
+
+  test("null message after authentication closes the connection", async () => {
+    const { port } = await startBridge();
+    const { client } = await authenticate(port);
+    client.socket.send("null");
+    expect(await client.closed).toBe(4400);
+  });
+
+  test("an unauthenticated socket is closed after the auth timeout", async () => {
+    const bridge = new Bridge({ port: 0, token: TOKEN, authTimeoutMs: 150, logger: () => {} });
+    bridges.push(bridge);
+    const port = await bridge.start(0);
+    const client = await connect(port, EXTENSION_ORIGIN);
+    await client.next(); // challenge, then stay silent
+    expect(await client.closed).toBe(4401);
+  });
+
+  test("an authenticated socket is not closed by the auth timeout", async () => {
+    const bridge = new Bridge({ port: 0, token: TOKEN, authTimeoutMs: 150, logger: () => {} });
+    bridges.push(bridge);
+    const port = await bridge.start(0);
+    const { client } = await authenticate(port);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(bridge.connected).toBe(true);
+    expect(client.socket.readyState).toBe(1);
+    client.socket.close();
+  });
+
+  test("oversized frames are rejected by maxPayload", async () => {
+    const bridge = new Bridge({ port: 0, token: TOKEN, maxPayload: 512, logger: () => {} });
+    bridges.push(bridge);
+    const port = await bridge.start(0);
+    const client = await connect(port, EXTENSION_ORIGIN);
+    await client.next();
+    client.socket.send("x".repeat(4096));
+    expect(await client.closed).toBe(1009);
+  });
 });
