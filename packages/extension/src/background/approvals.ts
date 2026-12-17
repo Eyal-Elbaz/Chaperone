@@ -3,6 +3,8 @@ import type { ApprovalRequest, ApprovalResponse } from "@chaperone/shared";
 export interface ApprovalDecision {
   approved: boolean;
   grantMinutes?: number;
+  /** True when the request expired without the user answering. */
+  timedOut?: boolean;
 }
 
 interface PendingApproval {
@@ -27,7 +29,7 @@ export function requestApproval(request: ApprovalRequest): Promise<ApprovalDecis
     const timer = setTimeout(() => {
       pending.delete(request.id);
       notifyPanel();
-      resolve({ approved: false });
+      resolve({ approved: false, timedOut: true });
     }, timeoutMs);
     pending.set(request.id, { request, resolve, timer });
     notifyPanel();

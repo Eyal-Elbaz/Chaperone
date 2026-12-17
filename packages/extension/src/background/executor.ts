@@ -117,6 +117,14 @@ async function gate(
   };
   const decision = await requestApproval(request);
   if (!decision.approved) {
+    if (decision.timedOut) {
+      return {
+        error: {
+          code: "approval-timeout",
+          message: `The approval request for this ${risk} action on ${origin} timed out without an answer.`,
+        },
+      };
+    }
     return { error: { code: "approval-denied", message: `The user did not approve this ${risk} action on ${origin}.` } };
   }
   if (decision.grantMinutes && decision.grantMinutes > 0 && risk !== "commit" && risk !== "navigation") {

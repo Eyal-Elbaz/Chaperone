@@ -7,8 +7,8 @@ import {
   type ToolMeta,
   type ToolResultData,
 } from "@chaperone/shared";
-import type { AuditLog } from "./audit";
-import { Bridge, BridgeError } from "./bridge";
+import type { AuditDecision, AuditLog } from "./audit";
+import { BridgeError, type Bridge, type ToolCallOutcome } from "./bridge";
 
 const reasonSchema = z
   .string()
@@ -111,6 +111,125 @@ function textResult(payload: string, isError = false) {
   return { content: [{ type: "text" as const, text: payload }], isError };
 }
 
+export interface ToolCallDeps {
+  bridge: Pick<Bridge, "callTool">;
+  audit: AuditLog;
+  masking: MaskingOptions;
+  logger?: (line: string) => void;
+}
+
+export interface AuditTool {
+  name: string;
+  risk: RiskClass;
+}
+
+type FailureCategory = { decision: AuditDecision; approver: "policy" | "user" | "none" };
+
+/**
+ * Maps a failed tool outcome to an audit decision. Every non-success path is
+ * recorded: policy and user denials, timeouts, aborted actions (target or
+ * focus changed, failed in-flight checks) and plain errors.
+ */
+export function classifyFailure(code: string, message: string): FailureCategory {
+  if (code === "policy-denied") return { decision: "deny", approver: "policy" };
+  if (code === "approval-denied") return { decision: "deny", approver: "user" };
+  if (code === "approval-timeout" || code === "timeout") return { decision: "timeout", approver: "none" };
+  if (code === "wait-failed" && /timed out/i.test(message)) return { decision: "timeout", approver: "none" };
+  if (code === "target-changed" || code === "aborted") return { decision: "aborted", approver: "none" };
+  if (code.endsWith("-failed") && /changed since approval/i.test(message)) {
+    return { decision: "aborted", approver: "none" };
+  }
+  return { decision: "error", approver: "none" };
+}
+
+/**
+ * Runs one MCP tool call with a complete audit trail: an intent entry is
+ * appended before the bridge is contacted, then an outcome entry records
+ * success or the classified failure.
+ */
+export async function runToolCall(
+  deps: ToolCallDeps,
+  tool: AuditTool,
+  args: Record<string, unknown>,
+): Promise<{ content: Array<{ type: "text"; text: string }>; isError: boolean }> {
+  const { bridge, audit, masking, logger = () => {} } = deps;
+  const redactedArgs = redactValue(args, masking);
+  const time = () => new Date().toISOString();
+
+  audit.append({
+    time: time(),
+    tool: tool.name,
+    origin: null,
+    risk: tool.risk,
+    decision: "intent",
+    approver: "none",
+    args: redactedArgs,
+    phase: "intent",
+  });
+
+  try {
+    const outcome: ToolCallOutcome = await bridge.callTool(tool.name, args);
+    if (!outcome.ok) {
+      const category = classifyFailure(outcome.error.code, outcome.error.message);
+      audit.append({
+        time: time(),
+        tool: tool.name,
+        origin: null,
+        risk: tool.risk,
+        decision: category.decision,
+        approver: category.approver,
+        args: redactedArgs,
+        phase: "outcome",
+        code: outcome.error.code,
+      });
+      return textResult(`Error (${outcome.error.code}): ${outcome.error.message}`, true);
+    }
+    const data = outcome.data as ToolResultData;
+    const meta: ToolMeta = data.meta;
+    audit.append({
+      time: time(),
+      tool: tool.name,
+      origin: meta.origin,
+      risk: meta.risk,
+      decision: meta.decision,
+      approver: meta.approver,
+      args: redactedArgs,
+      phase: "outcome",
+    });
+    const body = typeof data.result === "string" ? data.result : JSON.stringify(data.result, null, 2);
+    return textResult(body);
+  } catch (error) {
+    if (error instanceof BridgeError) {
+      audit.append({
+        time: time(),
+        tool: tool.name,
+        origin: null,
+        risk: tool.risk,
+        decision: "error",
+        approver: "none",
+        args: redactedArgs,
+        phase: "outcome",
+        code: error.code,
+      });
+      return textResult(`Error (${error.code}): ${error.message}`, true);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    logger(`tool ${tool.name} failed: ${message}`);
+    audit.append({
+      time: time(),
+      tool: tool.name,
+      origin: null,
+      risk: tool.risk,
+      decision: "error",
+      approver: "none",
+      args: redactedArgs,
+      phase: "outcome",
+      code: "internal",
+    });
+    return textResult(`Error (internal): ${message}`, true);
+  }
+}
+
 export function buildMcpServer({ bridge, audit, masking, logger = () => {} }: McpDeps): McpServer {
   const server = new McpServer({ name: "chaperone", version: "0.1.0" });
 
@@ -119,44 +238,7 @@ export function buildMcpServer({ bridge, audit, masking, logger = () => {} }: Mc
       tool.name,
       { description: tool.description, inputSchema: tool.inputSchema },
       async (args: Record<string, unknown>) => {
-        const redactedArgs = redactValue(args, masking);
-        try {
-          const outcome = await bridge.callTool(tool.name, args);
-          if (!outcome.ok) {
-            if (outcome.error.code === "policy-denied") {
-              audit.append({
-                time: new Date().toISOString(),
-                tool: tool.name,
-                origin: null,
-                risk: tool.risk,
-                decision: "deny",
-                approver: "policy",
-                args: redactedArgs,
-              });
-            }
-            return textResult(`Error (${outcome.error.code}): ${outcome.error.message}`, true);
-          }
-          const data = outcome.data as ToolResultData;
-          const meta: ToolMeta = data.meta;
-          audit.append({
-            time: new Date().toISOString(),
-            tool: tool.name,
-            origin: meta.origin,
-            risk: meta.risk,
-            decision: meta.decision,
-            approver: meta.approver,
-            args: redactedArgs,
-          });
-          const body = typeof data.result === "string" ? data.result : JSON.stringify(data.result, null, 2);
-          return textResult(body);
-        } catch (error) {
-          if (error instanceof BridgeError) {
-            return textResult(`Error (${error.code}): ${error.message}`, true);
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          logger(`tool ${tool.name} failed: ${message}`);
-          return textResult(`Error (internal): ${message}`, true);
-        }
+        return runToolCall({ bridge, audit, masking, logger }, tool, args);
       },
     );
   }

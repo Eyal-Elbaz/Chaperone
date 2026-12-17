@@ -3,14 +3,18 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RiskClass } from "@chaperone/shared";
 
+export type AuditDecision = "allow" | "deny" | "ask" | "timeout" | "error" | "aborted" | "intent";
+
 export interface AuditEntry {
   time: string;
   tool: string;
   origin: string | null;
   risk: RiskClass | null;
-  decision: "allow" | "deny" | "ask" | "timeout" | "error";
+  decision: AuditDecision;
   approver: "policy" | "user" | "none";
   args: unknown;
+  phase?: "intent" | "outcome";
+  code?: string;
 }
 
 interface RecordedEntry extends AuditEntry {
