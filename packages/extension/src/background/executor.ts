@@ -9,6 +9,8 @@ import {
   namesMismatch,
   originPolicyFor,
   redactText,
+  sanitizeUrlForApproval,
+  stripQueryAndFragment,
   untrustedBlock,
   formatFindings,
   type ApprovalContext,
@@ -225,7 +227,7 @@ async function dispatch(
       const summary = tabs.map((tab) => ({
         tabId: tab.tabId,
         title: tab.title,
-        url: tab.url,
+        url: stripQueryAndFragment(tab.url),
         origin: tab.origin,
         mode: originPolicyFor(policy, tab.origin).mode,
         allowCommit: originPolicyFor(policy, tab.origin).allowCommit,
@@ -264,7 +266,7 @@ async function dispatch(
         tab.origin,
         risk,
         `navigate ${tab.tabId}`,
-        target.origin,
+        sanitizeUrlForApproval(target.toString()),
         reason,
         crossOrigin ? target.origin : undefined,
       );
@@ -279,7 +281,7 @@ async function dispatch(
         );
       }
       await chrome.tabs.update(tab.tabId, { url: target.toString() });
-      return { meta: gateResult.meta, result: { navigated: target.toString(), crossOrigin } };
+      return { meta: gateResult.meta, result: { navigated: stripQueryAndFragment(target.toString()), crossOrigin } };
     }
     case "snapshot": {
       checkRate(deps, tool, policy);
@@ -301,7 +303,7 @@ async function dispatch(
           .filter((href): href is string => typeof href === "string"),
       );
       const header = `Tab ${tab.tabId} ${tab.origin}${response.truncated ? " (truncated)" : ""}\n${response.text}`;
-      const body = `${untrustedBlock(tab.url, header)}${formatFindings(
+      const body = `${untrustedBlock(stripQueryAndFragment(tab.url), header)}${formatFindings(
         response.findings.map((finding) => ({ kind: "injection" as const, detail: finding })),
       )}`;
       return {

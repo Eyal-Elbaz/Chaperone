@@ -641,6 +641,63 @@ describe("extension E2E", () => {
     }
   });
 
+  test("query and fragment are stripped from agent URLs, and navigate approvals show the full sanitized URL", async () => {
+    const { page, tabId } = await attachFixture("/index.html");
+    await page.goto(`${BASE}/index.html?token=SECRET-MARKER&x=1#frag-MARKER`);
+    await page.waitForTimeout(300);
+
+    const state = (await uiPage.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "chaperone:get-state" }),
+    )) as { state: { policy: Record<string, unknown> & { origins: Record<string, { mode: string; allowCommit: boolean }> } } };
+    const policy = structuredClone(state.state.policy);
+    policy.origins[BASE] = { mode: "ask", allowCommit: false };
+    await uiPage.evaluate((next) => chrome.runtime.sendMessage({ type: "chaperone:set-policy", policy: next }), policy);
+
+    const token = randomNonce(32);
+    const bridge = new Bridge({ port: 0, token, logger: () => {} });
+    const port = await bridge.start(0);
+    try {
+      await uiPage.evaluate(
+        (settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }),
+        { serverUrl: `ws://127.0.0.1:${port}`, authToken: token },
+      );
+      if (!bridge.connected) await new Promise<void>((resolve) => bridge.once("connected", resolve));
+
+      const listed = await bridge.callTool("list_attached_tabs", { reason: "check tabs" });
+      expect(listed.ok).toBe(true);
+      const listedText = JSON.stringify(listed.ok ? listed.data.result : listed);
+      expect(listedText).not.toContain("SECRET-MARKER");
+      expect(listedText).not.toContain("frag-MARKER");
+      expect(listedText).toContain(`${BASE}/index.html`);
+
+      // Reading via the tool returns the untrusted block whose source is the
+      // stripped URL - the query and fragment never reach the agent.
+      const snap = await bridge.callTool("snapshot", { reason: "read the page", tab: tabId });
+      expect(snap.ok).toBe(true);
+      const snapText = JSON.stringify(snap.ok ? snap.data.result : snap);
+      expect(snapText).not.toContain("SECRET-MARKER");
+      expect(snapText).not.toContain("frag-MARKER");
+
+      // The navigating user sees the full sanitized URL (query and fragment)
+      // in the approval request.
+      const targetUrl = `${BASE}/account.html?data=hello#frag`;
+      const approval = new Promise<ApprovalRequest>((resolve) => bridge.once("approvalRequest", resolve));
+      const call = bridge.callTool("navigate", { reason: "open the account page", url: targetUrl, tab: tabId });
+      const request = await approval;
+      expect(request.risk).toBe("navigation");
+      expect(request.targetLabel).toBe(targetUrl);
+      await uiPage.evaluate(
+        (response) => chrome.runtime.sendMessage({ type: "chaperone:resolve-approval", response }),
+        { id: request.id, approved: false },
+      );
+      const outcome = await call;
+      expect(outcome.ok).toBe(false);
+    } finally {
+      await bridge.stop();
+    }
+    await page.close();
+  }, 20_000);
+
   test("content-script code cannot read the auth token", async () => {
     const { page, tabId } = await attachFixture("/index.html");
     await uiPage.evaluate((settings) => chrome.runtime.sendMessage({ type: "chaperone:settings", settings }), {
