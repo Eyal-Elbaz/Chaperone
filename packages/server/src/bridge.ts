@@ -18,7 +18,9 @@ import {
   type ApprovalRequest,
   type AttachedTabInfo,
   type ClientToServerMessage,
+  type LlmTarget,
 } from "@chaperone/shared";
+import type { LlmClassifier } from "./llm-classifier";
 
 export interface BridgeOptions {
   port: number;
@@ -29,6 +31,7 @@ export interface BridgeOptions {
   authTimeoutMs?: number;
   maxPayload?: number;
   logger?: (line: string) => void;
+  llmClassifier?: LlmClassifier;
 }
 
 export type ToolCallOutcome =
@@ -260,7 +263,14 @@ export class Bridge extends EventEmitter {
         // Prove our own knowledge of the token over the extension's nonce, so
         // a look-alike local server cannot impersonate the bridge.
         const proof = await computeServerProof(this.options.token, message.clientNonce);
-        socket.send(JSON.stringify({ type: "auth-ok", sessionId: randomUUID(), proof }));
+        socket.send(
+          JSON.stringify({
+            type: "auth-ok",
+            sessionId: randomUUID(),
+            proof,
+            llm: this.options.llmClassifier !== undefined,
+          }),
+        );
         this.emit("connected");
         return;
       }
@@ -290,10 +300,32 @@ export class Bridge extends EventEmitter {
       case "kill-switch":
         this.emit("killSwitch", message.detached);
         break;
+      case "llm-classify-request":
+        if (typeof message.requestId === "string" && message.target && typeof message.target === "object") {
+          void this.handleLlmClassification(socket, message.requestId, message.target);
+        }
+        break;
       case "pong":
         break;
       default:
         break;
+    }
+  }
+
+  private async handleLlmClassification(socket: WebSocket, requestId: string, target: LlmTarget): Promise<void> {
+    const classifier = this.options.llmClassifier;
+    const reply = (payload: Record<string, unknown>) =>
+      socket.send(JSON.stringify({ type: "llm-classify-response", requestId, ...payload }));
+    if (!classifier) {
+      reply({ ok: false, error: "llm-disabled" });
+      return;
+    }
+    try {
+      const result = await classifier(target);
+      if (result) reply({ ok: true, risk: result.risk, reason: result.reason });
+      else reply({ ok: false, error: "llm-unavailable" });
+    } catch {
+      reply({ ok: false, error: "llm-error" });
     }
   }
 

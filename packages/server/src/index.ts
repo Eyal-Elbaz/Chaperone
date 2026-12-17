@@ -4,6 +4,7 @@ import { DEFAULT_POLICY, parsePolicy } from "@chaperone/shared";
 import { AuditLog } from "./audit";
 import { Bridge } from "./bridge";
 import { loadConfig, loadOrCreateToken } from "./config";
+import { createLlmClassifierFromEnv } from "./llm-classifier";
 import { buildMcpServer } from "./mcp";
 import { installProcessSafety } from "./process-safety";
 
@@ -23,7 +24,9 @@ async function main(): Promise<void> {
   }
 
   const audit = new AuditLog(config.auditFile);
-  const bridge = new Bridge({ port: config.port, token, logger: log });
+  const llmClassifier = createLlmClassifierFromEnv(process.env, log);
+  if (llmClassifier) log("local LLM classification fallback enabled");
+  const bridge = new Bridge({ port: config.port, token, logger: log, llmClassifier });
 
   bridge.on("connected", () => log("extension authenticated"));
   bridge.on("disconnected", () => log("extension disconnected"));

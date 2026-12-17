@@ -21,3 +21,23 @@ export function validateServerUrl(url: string): ServerUrlValidation {
   }
   return { ok: true };
 }
+
+/**
+ * Local-only HTTP endpoint validation (used for an optional local LLM
+ * classifier). Only loopback http(s) URLs are accepted.
+ */
+export function validateLocalEndpointUrl(url: string): ServerUrlValidation {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, reason: "invalid URL" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "endpoint must use http: or https:" };
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return { ok: false, reason: "endpoint must be a loopback address (127.0.0.1, ::1, or localhost)" };
+  }
+  return { ok: true };
+}

@@ -154,3 +154,13 @@ export interface ApprovalResponse {
   /** Set when the user denies and flags the target label as commit-class. */
   markAsCommit?: boolean;
 }
+
+/** Target description sent to the optional local LLM classifier. */
+export interface LlmTarget {
+  origin?: string;
+  role: string;
+  name: string;
+  visibleText: string;
+  sectionLabel?: string;
+  formTarget?: string;
+}

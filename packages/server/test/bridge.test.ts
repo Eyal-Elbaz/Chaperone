@@ -13,8 +13,8 @@ interface TestClient {
   closed: Promise<number>;
 }
 
-function startBridge(): Promise<{ bridge: Bridge; port: number }> {
-  const bridge = new Bridge({ port: 0, token: TOKEN, logger: () => {} });
+function startBridge(extra: Partial<ConstructorParameters<typeof Bridge>[0]> = {}): Promise<{ bridge: Bridge; port: number }> {
+  const bridge = new Bridge({ port: 0, token: TOKEN, logger: () => {}, ...extra });
   bridges.push(bridge);
   return bridge.start(0).then((port) => ({ bridge, port }));
 }
@@ -66,6 +66,7 @@ async function authenticate(port: number): Promise<{ client: TestClient; bridge:
   );
   const ok = await client.next();
   expect(ok.type).toBe("auth-ok");
+  expect(typeof ok.llm).toBe("boolean");
   return { client, bridge, clientNonce };
 }
 
@@ -194,6 +195,96 @@ describe("Bridge", () => {
     const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
     client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response }));
     expect(await client.closed).toBe(4401);
+  });
+
+  test("auth-ok advertises llm false when no classifier is configured", async () => {
+    const { port } = await startBridge();
+    const bridge = bridges.at(-1)!;
+    const client = await connect(port, EXTENSION_ORIGIN);
+    const challenge = await client.next();
+    client.socket.send(JSON.stringify({ type: "hello", protocol: 1, role: "extension", version: "test" }));
+    const clientNonce = randomNonce(32);
+    const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
+    client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response, clientNonce }));
+    const ok = await client.next();
+    expect(ok.type).toBe("auth-ok");
+    expect(ok.llm).toBe(false);
+    void bridge;
+    client.socket.close();
+  });
+
+  test("answers llm-classify-request from the configured classifier", async () => {
+    const seen: unknown[] = [];
+    const { port } = await startBridge({
+      llmClassifier: async (target) => {
+        seen.push(target);
+        return { risk: "commit", reason: "looks destructive" };
+      },
+    });
+    const bridge = bridges.at(-1)!;
+    const client = await connect(port, EXTENSION_ORIGIN);
+    const challenge = await client.next();
+    client.socket.send(JSON.stringify({ type: "hello", protocol: 1, role: "extension", version: "test" }));
+    const clientNonce = randomNonce(32);
+    const response = await computeChallengeResponse(TOKEN, String(challenge.challenge));
+    client.socket.send(JSON.stringify({ type: "auth-response", challengeId: challenge.challengeId, response, clientNonce }));
+    const ok = await client.next();
+    expect(ok.type).toBe("auth-ok");
+    expect(ok.llm).toBe(true);
+    void bridge;
+    client.socket.send(
+      JSON.stringify({
+        type: "llm-classify-request",
+        requestId: "l1",
+        target: { role: "button", name: "Continue", visibleText: "Continue", sectionLabel: "Delete account" },
+      }),
+    );
+    const reply = await client.next();
+    expect(reply.type).toBe("llm-classify-response");
+    expect(reply.requestId).toBe("l1");
+    expect(reply.ok).toBe(true);
+    expect(reply.risk).toBe("commit");
+    expect(reply.reason).toBe("looks destructive");
+    expect(JSON.stringify(seen)).toContain("Continue");
+    client.socket.close();
+  });
+
+  test("reports llm-disabled when no classifier is configured", async () => {
+    const { port } = await startBridge();
+    const { client } = await authenticate(port);
+    client.socket.send(
+      JSON.stringify({
+        type: "llm-classify-request",
+        requestId: "l2",
+        target: { role: "button", name: "Continue", visibleText: "Continue" },
+      }),
+    );
+    const reply = await client.next();
+    expect(reply.type).toBe("llm-classify-response");
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toBe("llm-disabled");
+    client.socket.close();
+  });
+
+  test("a classifier failure yields an error response", async () => {
+    const { port } = await startBridge({
+      llmClassifier: async () => {
+        throw new Error("boom");
+      },
+    });
+    const { client } = await authenticate(port);
+    client.socket.send(
+      JSON.stringify({
+        type: "llm-classify-request",
+        requestId: "l3",
+        target: { role: "button", name: "Continue", visibleText: "Continue" },
+      }),
+    );
+    const reply = await client.next();
+    expect(reply.type).toBe("llm-classify-response");
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toBe("llm-error");
+    client.socket.close();
   });
 
   test("null message is rejected as a protocol error", async () => {

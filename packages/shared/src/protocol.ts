@@ -2,6 +2,7 @@ import type {
   ApprovalRequest,
   ApprovalResponse,
   AttachedTabInfo,
+  LlmTarget,
   RiskClass,
 } from "./types";
 
@@ -16,13 +17,22 @@ export type ClientToServerMessage =
   | { type: "approval-request"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; approved: boolean }
   | { type: "kill-switch"; detached: number[] }
+  | { type: "llm-classify-request"; requestId: string; target: LlmTarget }
   | { type: "pong" };
 
 export type ServerToClientMessage =
   | { type: "challenge"; challengeId: string; challenge: string }
-  | { type: "auth-ok"; sessionId: string; proof: string }
+  | { type: "auth-ok"; sessionId: string; proof: string; llm: boolean }
   | { type: "auth-failed"; reason: string }
   | { type: "tool-call"; requestId: string; tool: string; args: Record<string, unknown> }
+  | {
+      type: "llm-classify-response";
+      requestId: string;
+      ok: boolean;
+      risk?: RiskClass;
+      reason?: string;
+      error?: string;
+    }
   | { type: "ping" }
   | { type: "error"; code: string; message: string };
 
